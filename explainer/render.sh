@@ -11,7 +11,7 @@ RES="${RES:-1920,1080}"
 FPS="${FPS:-30}"
 JOBS="${JOBS:-4}"
 MEDIA="${MEDIA:-media}"
-SCENES=(S1_Hook S2_Budget S3_Aliasing S4_Uneven S5_Cost S5b_Redundancy S5c_Attention S6_Question S6b_Bottleneck S7_Adaptive S8_Guardrails S9_Recap)
+mapfile -t SCENES < scenes.txt  # scene order, one per line
 
 render() {
   manim --resolution "$RES" --frame_rate "$FPS" --disable_caching --progress_bar none \

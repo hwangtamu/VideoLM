@@ -1,6 +1,6 @@
 # Is a higher frame rate always better? (explainer video)
 
-A 3Blue1Brown-style animated explainer, made with [Manim Community](https://www.manim.community/). It explains the gains and losses of pushing a video-language model's input frame rate up, and why adaptive frame sampling is a better use of a fixed token budget. It runs about 8 minutes at 1920×1080, 30 fps.
+A 3Blue1Brown-style animated explainer, made with [Manim Community](https://www.manim.community/). It explains the gains and losses of pushing a video-language model's input frame rate up, and why adaptive frame sampling is a better use of a fixed token budget. It runs about 8 minutes (8:15) at 1920×1080, 30 fps.
 
 The rendered video is committed here as [`fps_explainer.mp4`](fps_explainer.mp4). Re-running `./render.sh` overwrites it.
 
@@ -8,22 +8,28 @@ The argument is built from first principles. No benchmark numbers from papers ap
 
 ## Story
 
+The video runs in three parts: the problem, three lenses on why extra frames can make answers worse, and the fix.
+
 | Scene | Idea |
 |---|---|
-| `S1_Hook` | A dive, in real time and in slow motion. In Diving48 the label (take-off, somersaults, twists, position) describes motion, so one frame can't give the class. |
-| `S2_Budget` | A model sees sampled frames cut into tokens, under a fixed budget, *N = f × T × n ≤ B*. Doubling the frame rate halves either the detail per frame or the time covered. |
-| `S3_Aliasing` | What a higher frame rate buys. At 2 fps the flight is three poses. At 12 fps every quarter turn is visible. The wagon-wheel effect: 4 fps makes a backward spin look forward, and 3 fps freezes it. Nyquist rule *f_sample > 2 f_spin*, plus fall time from 10 m, gives about 6 fps minimum and about 12 fps to follow the spin. |
-| `S4_Uneven` | Information is uneven in time. The frame rate each moment needs, against constant 12 fps (wasted frames) and constant 2 fps (aliased flight). Waste factor = peak rate ÷ average need, which grows as the action gets rarer. |
-| `S5_Cost` | The bill: compute grows with *f*, attention with *N²*, sequences run past the lengths seen in training, and extra frames are mostly redundant. |
-| `S5b_Redundancy` | Lens 1, redundancy. What a frame adds is its difference from the last one. Information captured levels off at what actually changes, while cost grows as *f T*. Video codecs spend bits on change; a uniform sampler spends the same tokens on every frame. |
-| `S5c_Attention` | Lens 2, attention. The event's share of attention is *m = k e^Δ / (k e^Δ + N − k)*. Uniform frame-rate increases scale *k* and *N* together, so the share never improves. Longer videos shrink it, and holding it needs logit gaps that grow like log *N*; past training lengths attention flattens (context rot). Near-duplicate frames add up coherently and pull the output toward the background. |
-| `S6_Question` | What matters depends on the question. Importance = how fast the picture changes × relevance to the question. |
-| `S6b_Bottleneck` | Lens 3, the information bottleneck. Maximize *I(Z; Y \| Q)* under the token budget, not *I(Z; X)*. Water-filling: pour frames where the next frame is worth most, until that value is equal everywhere. Token merging and pooling follow the same rule. |
-| `S7_Adaptive` | Adaptive sampling by inverse transform: add up importance over time and place one frame at each equal share. Same 16 frames: uniform puts 4 in the air, adaptive puts 15. |
-| `S8_Guardrails` | Keep a uniform floor. Sample clips, not lone frames. Timestamp every frame. Score cheaply and in a way that understands time words. |
-| `S9_Recap` | Higher frame rates help only where the video changes fast; elsewhere frames are redundant and dilute attention; the best budget puts each frame where it tells you most about the answer. Not more frames. Better-placed frames. |
+| **The problem** | |
+| `S01_Hook` | A dive, in real time and in slow motion. In Diving48 the label (take-off, somersaults, twists, position) describes motion, so one frame can't give the class. |
+| `S02_Budget` | A model sees sampled frames cut into tokens, under a fixed budget, *N = f × T × n ≤ B*. Doubling the frame rate halves either the detail per frame or the time covered. |
+| `S03_Aliasing` | What a higher frame rate buys. At 2 fps the flight is three poses; at 12 fps every quarter turn is visible. The wagon-wheel effect: 4 fps makes a backward spin look forward, 3 fps freezes it. The Nyquist rule *f_sample > 2 f_spin*, plus the fall time from 10 m, gives more than 6 fps, and about 12 to follow the spin. |
+| `S04_Uneven` | Information is uneven in time. The frame rate each moment needs, against constant 12 fps (about 72 frames paid for, about 25 needed) and constant 2 fps (aliased flight). Waste = peak rate ÷ average need, which grows as the action gets rarer. |
+| `S05_Cost` | Compute grows with *f* and attention with *N²*. Then a roadmap of the three lenses. |
+| **Three lenses** | |
+| `S06_Redundancy` | Lens 1, redundancy: how much new information each frame carries. A frame adds only what changed since the last one, so information captured levels off at what the clip contains (the same 25 frames' worth) while cost grows as *f T*. Codecs spend bits on change; a uniform sampler spends the same tokens on every frame. |
+| `S07_Bottleneck` | Lens 2, the bottleneck: how much information about the answer gets through. What counts depends on the question. Sampling keeps only *B* tokens, so the goal is *max I(Z; Y \| Q)*, not *max I(Z; X)*. |
+| `S08_Fano` | Lens 2, continued. Data-processing inequality: *H(Y) ≥ I(X; Y) ≥ I(Z; Y) ≥ I(Ŷ; Y)*, so what the sampler drops no model can recover. Fano's inequality turns the bits still unknown into an error floor: naming one of 48 dives takes about 5.6 bits, and leaving 3 unknown means at least 37% error for any model. Adding frames never raises the floor; under a fixed budget, where frames go decides it. |
+| `S09_Dilution` | Lens 3, context dilution: how much of that information a model can use. The event's share of attention is *m = k e^Δ / (k e^Δ + N − k)*. A uniform frame-rate increase leaves it unchanged and only lengthens the context; a longer video under the same budget shrinks it. Holding the share needs logit gaps that grow like log *N*, and past training lengths attention flattens (context rot). Near-duplicate frames add up and pull the output toward the background. Fano bounds the best case; dilution is why real models fall short of it. |
+| **The fix** | |
+| `S10_Allocation` | Importance = how fast the picture changes (Lens 1) × relevance to the question (Lens 2). With a fixed budget the ideal allocation is water-filling: frames go where the next one is worth most, until that value is equal everywhere. |
+| `S11_Adaptive` | A cheap way to pour: add up importance over time and place one frame at each equal share (inverse transform sampling). Same 16 frames: uniform puts 4 in the air, adaptive puts 15. |
+| `S12_Guardrails` | Keep a uniform floor. Sample clips, not lone frames. Timestamp every frame. Score cheaply, and in a way that understands time words. |
+| `S13_Recap` | A higher frame rate helps only where the video changes fast; beyond that frames are redundant; what the budget keeps caps accuracy and dilution keeps models below the cap; so spend frames by importance. Not more frames. Better-placed frames. |
 
-`narration.md` lists every caption in order, for a voiceover.
+`scenes.txt` holds the scene order. `narration.md` lists every caption in order, for a voiceover; regenerate it with `./make_narration.sh` after editing captions.
 
 ## The diver
 
@@ -52,7 +58,7 @@ sudo apt-get install libpango1.0-dev libcairo2-dev pkg-config ffmpeg fonts-cmu \
 pip install manim
 ```
 
-Render everything (4 scenes in parallel), which writes `fps_explainer.mp4`:
+Render everything (4 scenes in parallel; a scene that collides with another in Manim's LaTeX cache is retried on its own), which writes `fps_explainer.mp4`:
 
 ```bash
 ./render.sh
@@ -61,11 +67,11 @@ Render everything (4 scenes in parallel), which writes `fps_explainer.mp4`:
 Preview one scene quickly:
 
 ```bash
-manim -ql fps_explainer.py S3_Aliasing
+manim -ql fps_explainer.py S03_Aliasing
 ```
 
 ## Credits
 
 - Diving example in the style of Diving48: Y. Li, Y. Li and N. Vasconcelos, "RESOUND: Towards Action Recognition without Representation Bias", ECCV 2018.
-- Lenses: the information bottleneck (N. Tishby, F. Pereira and W. Bialek, 1999), attention fading and log-length scaling (Scalable-Softmax, Nakanishi 2025), and context rot (Chroma, 2025).
+- Lenses: the data-processing and Fano inequalities (standard information theory); the information bottleneck (N. Tishby, F. Pereira and W. Bialek, 1999); usable information (Y. Xu et al., "A Theory of Usable Information Under Computational Constraints", ICLR 2020); attention fading and log-length scaling (Scalable-Softmax, Nakanishi 2025); and context rot (Chroma, 2025).
 - The ideas are distilled from work on frame and token allocation (Apollo, Opt-Visor), high-frame-rate video LLMs (F-16, MotionBench) and adaptive frame selection (AKS, BOLT, F2C, LoHi, KFS-Bench).
