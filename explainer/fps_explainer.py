@@ -7,14 +7,15 @@ Is a higher frame rate always better? The video argues from first principles:
   S03 What a higher frame rate buys: below ~2 frames per turn, spin aliases.
   S04 Why maximising it everywhere is wasteful: information is uneven in time.
   S05 The compute bill, and a roadmap of three lenses.
-  S06 Lens 1, redundancy: a frame adds only what changed; codecs know this.
-  S07 Lens 2, the bottleneck: what counts as information depends on the question.
+  S06 Lens 1 (acquisition), redundancy: a frame adds only what changed.
+  S07 Lens 2 (preservation), the bottleneck: information depends on the question.
   S08 Lens 2, continued: the data-processing and Fano inequalities cap accuracy.
-  S09 Lens 3, attention dilution: the event's share of attention, and context rot.
+  S09 Lens 3 (utilization), attention dilution: share = f(p, Delta), context rot.
   S10 The fix: importance = change x relevance; water-filling is the ideal.
   S11 Adaptive sampling: a cheap way to pour (inverse CDF).
   S12 Guardrails: keep a floor, take clips, stamp the time, score cheaply.
-  S13 Recap.
+  S13 What would test this: four experiments, and hypothesis curves (not data).
+  S14 Recap: acquisition, preservation, utilization.
 
 The diving example is synthetic (see diver.py): a Diving48-style dive class,
 "Back, 3½ somersaults, tuck", from a 10 m platform. No numbers from papers
@@ -64,6 +65,11 @@ PHASES = [
 # --------------------------------------------------------------------------
 def txt(s: str, size: float = 30, color=WHITE, **kw) -> Text:
     return Text(s, font=FONT, font_size=size, color=color, **kw)
+
+
+def tag(text: str, size: float = 18) -> Text:
+    """A small italic note that marks model-based (not measured) content."""
+    return Text(text, font=FONT, font_size=size, color=C_DIM, slant=ITALIC)
 
 
 def window(t, a, b, e=0.05):
@@ -538,8 +544,8 @@ class S03_Aliasing(Explainer):
         rule.move_to([0, 2.95, 0])
         expl = txt("More than two frames per turn, or you cannot tell which way it spins.", 30)
         expl.next_to(rule, DOWN, buff=0.35)
-        name = txt("(the Nyquist rate)", 26, C_DIM).next_to(expl, DOWN, buff=0.15)
-        self.say("The rule behind all three cases:", wait=0, anims=[Write(rule)], run_time=1.4)
+        name = txt("(the Nyquist rate, for a steady periodic spin)", 26, C_DIM).next_to(expl, DOWN, buff=0.15)
+        self.say("The rule behind all three cases, for a steady spin:", wait=0, anims=[Write(rule)], run_time=1.4)
         self.play(FadeIn(expl), FadeIn(name))
         self.wait(2.2)
 
@@ -549,25 +555,29 @@ class S03_Aliasing(Explainer):
             MathTex(r"f_{\text{spin}}", r"\approx", r"\frac{3.5\ \text{turns}}{1.4\ \text{s}}",
                     r"\approx 2.5\ \text{turns/s}", r"\quad (\approx 3\ \text{while tucked})"),
             MathTex(r"f_{\text{sample}}", ">", r"2 \times 3", "=", r"6\ \text{fps}",
-                    r"\quad (\text{to follow it: } \approx 12\ \text{fps})"),
+                    r"\quad (\text{rule of thumb: } \approx 12\ \text{fps})"),
         ).arrange(DOWN, buff=0.38, aligned_edge=LEFT).scale(0.85)
-        lines.move_to([0, -0.8, 0])
+        lines.move_to([0, -0.55, 0])
         lines[0][0].set_color(C_TIME)
         lines[1][0].set_color(C_INFO)
         lines[2][0].set_color(C_FPS)
-        self.say("How fast does a diver spin? Start with the fall from 10 meters.", wait=0)
+        est = tag("order-of-magnitude estimate: a steady spin, a fall from rest (take-off speed ignored)", 20)
+        est.move_to([0, 1.02, 0])
+        self.say("How fast does a diver spin? Start with the fall from 10 meters.", wait=0, anims=[FadeIn(est)])
         self.play(Write(lines[0]), run_time=1.8)
         self.wait(1.2)
         self.say("Three and a half turns in that time: about 3 turns per second while tucked.", wait=0)
         self.play(Write(lines[1]), run_time=1.8)
         self.wait(1.2)
-        self.say("So the flight needs more than 6 frames per second, and about 12 to follow it.", wait=0)
+        self.say("So, in this model: more than 6 frames per second to see the direction,\nand about 12 to follow the spin.", wait=0)
         self.play(Write(lines[2]), run_time=1.8)
         self.wait(1.4)
         typical = txt("Common video-LLM settings sample 1 to 2 frames per second.", 30, C_WASTE)
         typical.next_to(lines, DOWN, buff=0.45)
         self.play(FadeIn(typical, shift=0.1 * UP))
-        self.say("For fast motion, then, a higher frame rate really does help.", wait=2.6)
+        self.say("These are order-of-magnitude numbers. Real motion isn't band-limited:\n"
+                 "read them as a guide, not as a strict minimum for real videos or models.", wait=3.2)
+        self.say("Still, the point stands: for fast motion, dense sampling can be essential.", wait=2.4)
         self.clear_all()
 
 
@@ -605,7 +615,9 @@ class S04_Uneven(Explainer):
         self.wait(1.0)
         self.say("How many frames per second does each moment need? Enough that nothing\n"
                  "moves more than about a quarter turn between frames.", wait=0)
-        self.play(Create(ax), FadeIn(xl), FadeIn(yl), run_time=1.4)
+        m_tag = tag("illustrative model: a frame per quarter turn")
+        m_tag.move_to(ax.c2p(0.1, 13.4), aligned_edge=LEFT)
+        self.play(Create(ax), FadeIn(xl), FadeIn(yl), FadeIn(m_tag), run_time=1.4)
         curve = ax.plot(D.needed_fps_smooth, x_range=[0, 6, 0.01], color=C_INFO, stroke_width=4)
         self.play(Create(curve), run_time=3.0)
         self.wait(1.6)
@@ -643,7 +655,7 @@ class S04_Uneven(Explainer):
         self.wait(2.2)
         self.say("Any constant frame rate is wrong somewhere:\ntoo slow for fast moments, or too fast for still ones.",
                  wait=3.0, t2c={"too slow": C_MISS, "too fast": C_FPS})
-        self.broadcast(ax, curve, strip, labels, bands, xl, yl, line2, lab2, missed, miss_lab)
+        self.broadcast(ax, curve, strip, labels, bands, xl, yl, line2, lab2, missed, miss_lab, m_tag)
 
     def broadcast(self, ax, *old):
         self.say("Now stretch the clip into a full broadcast.", wait=0)
@@ -664,7 +676,7 @@ class S04_Uneven(Explainer):
         flat = ax2.plot(lambda x: 12, x_range=[0, 60, 0.05])
         capped = ax2.plot(lambda x: min(need(x), 12), x_range=[0, 60, 0.01])
         waste = ax2.get_area(flat, x_range=(0, 60), bounded_graph=capped, color=C_WASTE, opacity=0.35)
-        note = txt("one spike per dive  (widths not to scale)", 20, C_DIM).next_to(ax2, UP, buff=0.1).align_to(ax2, LEFT)
+        note = tag("illustrative: one spike per dive, widths not to scale", 20).next_to(ax2, UP, buff=0.1).align_to(ax2, LEFT)
         self.play(Create(ax2), FadeIn(xl2), run_time=1.0)
         self.play(Create(curve2), FadeIn(note), run_time=2.0)
         self.play(Create(line), FadeIn(waste), run_time=1.2)
@@ -754,9 +766,9 @@ class S05_Cost(Explainer):
                  "and three lenses show why.", wait=0)
         self.wait(1.6)
         self.play(*[FadeOut(m) for m in self.mobjects if m is not title and m is not self.caption], run_time=0.7)
-        spec = [("1", "Redundancy", "how much new information each frame carries"),
-                ("2", "The bottleneck", "how much information about the answer gets through"),
-                ("3", "Attention dilution", "how much of it a model can actually use")]
+        spec = [("1", "Redundancy", "acquisition: how much new information each frame carries"),
+                ("2", "The bottleneck", "preservation: how much about the answer survives the budget"),
+                ("3", "Attention dilution", "utilization: how much of it a model can actually use")]
         names = [txt(name, 34) for _, name, _ in spec]
         x_desc = -5.2 + max(nm.width for nm in names) + 0.6
         lines = VGroup()
@@ -767,6 +779,8 @@ class S05_Cost(Explainer):
             ds = txt(desc, 24, C_DIM)
             ds.move_to([x_desc + ds.width / 2, y, 0])
             lines.add(VGroup(num, nm, ds))
+        if lines.width > 12.4:
+            lines.scale_to_fit_width(12.4)
         lines.set_x(0)
         self.play(LaggedStart(*[FadeIn(line, shift=0.1 * RIGHT) for line in lines], lag_ratio=0.45), run_time=2.4)
         self.wait(3.4)
@@ -802,10 +816,10 @@ def info_at_fps(f: float) -> float:
 
 
 class S06_Redundancy(Explainer):
-    TITLE = "Lens 1: redundancy"
+    TITLE = "Lens 1, acquisition: redundancy"
 
     def construct(self):
-        title = txt("Lens 1: redundancy", 40, C_FPS).to_edge(UP, buff=0.4)
+        title = txt("Lens 1, acquisition: redundancy", 40, C_FPS).to_edge(UP, buff=0.4)
         self.play(FadeIn(title))
         self.differences()
         self.saturation()
@@ -885,9 +899,11 @@ class S06_Redundancy(Explainer):
         l_cost = txt("72", 22, C_FPS).next_to(d_cost, RIGHT, buff=0.1)
         l_info = txt(f"≈ {i12:.0f}", 22, C_INFO).next_to(d_info, DOWN, buff=0.12)
 
-        self.say("Treat each frame as catching whatever changed since the last one.\n"
+        self.say("A simple model: each frame catches whatever changed since the last one.\n"
                  "The closer the frames, the less each one catches.", wait=0)
-        self.play(Create(ax), FadeIn(xl), FadeIn(yl), FadeIn(eqs[0]), run_time=1.4)
+        r_tag = tag("illustrative model: exponential information gain (assumed)")
+        r_tag.move_to(ax.c2p(0.4, 70), aligned_edge=LEFT)
+        self.play(Create(ax), FadeIn(xl), FadeIn(yl), FadeIn(eqs[0]), FadeIn(r_tag), run_time=1.4)
         self.wait(1.6)
         self.play(Create(info), FadeIn(info_lab), FadeIn(eqs[1]), Create(cap), FadeIn(cap_lab), run_time=2.0)
         self.say(f"So the information captured levels off at what actually changes: about {INFO_CAP:.0f}\n"
@@ -896,9 +912,9 @@ class S06_Redundancy(Explainer):
         self.wait(1.6)
         self.play(FadeIn(gap), FadeIn(red_lab), GrowFromCenter(d_cost), GrowFromCenter(d_info),
                   FadeIn(l_cost), FadeIn(l_info), run_time=1.2)
-        self.say(f"At 12 frames per second you pay for 72 frames and get about {i12:.0f} frames' worth.\n"
-                 "The gap is redundancy: tokens paid for that carry nothing new.", wait=3.0)
-        self.play(*[FadeOut(m) for m in (ax, xl, yl, cost, info, gap, cap, cap_lab, cost_lab, info_lab, red_lab,
+        self.say(f"In this model, 12 frames per second pays for 72 frames and gets about {i12:.0f} frames' worth.\n"
+                 "The gap is redundancy: tokens paid for that carry little that is new.", wait=3.0)
+        self.play(*[FadeOut(m) for m in (ax, xl, yl, cost, info, gap, cap, cap_lab, cost_lab, info_lab, red_lab, r_tag,
                                          eqs, d_cost, d_info, l_cost, l_info)], run_time=0.7)
 
     def codec(self):
@@ -914,7 +930,7 @@ class S06_Redundancy(Explainer):
 
         b_codec = bars(0.05 + 1.5 * nu, 0.45, BLUE_B)
         b_tok = bars([1.2] * n, -2.1, C_TOK)
-        l_codec = txt("a video codec: bits per frame follow what changed", 24, BLUE_B)
+        l_codec = txt("a video codec: bits per frame follow what changed (schematic)", 24, BLUE_B)
         l_codec.move_to([0, 2.45, 0]).align_to(b_codec, LEFT)
         l_tok = txt("a uniform sampler: the same tokens for every frame", 24, C_TOK)
         l_tok.move_to([0, -0.6, 0]).align_to(b_tok, LEFT)
@@ -930,14 +946,15 @@ class S06_Redundancy(Explainer):
         self.say("A uniform sampler pays the same tokens for every frame, new or not.", wait=0)
         self.play(FadeIn(l_tok), LaggedStart(*[GrowFromEdge(b, DOWN) for b in b_tok], lag_ratio=0.05), run_time=1.6)
         self.wait(1.4)
-        self.say("Past the rate at which the picture changes,\nextra frames add tokens, not information.", wait=2.8)
+        self.say("Beyond a task-dependent rate, extra frames add diminishing task-relevant information,\n"
+                 "though they can still help with noise and fine detail.", wait=3.2)
 
 
 class S07_Bottleneck(Explainer):
-    TITLE = "Lens 2: the bottleneck"
+    TITLE = "Lens 2, preservation: the bottleneck"
 
     def construct(self):
-        title = txt("Lens 2: the bottleneck", 40, C_FPS).to_edge(UP, buff=0.4)
+        title = txt("Lens 2, preservation: the bottleneck", 40, C_FPS).to_edge(UP, buff=0.4)
         self.say("How much information about the answer gets through the sampler?\n"
                  "First: what counts as information depends on the question.", wait=0, anims=[FadeIn(title)])
         self.wait(1.0)
@@ -1032,11 +1049,11 @@ def fano_min_error(h_bits: float, n_classes: int = 48) -> float:
 
 
 class S08_Fano(Explainer):
-    TITLE = "Lens 2: the bottleneck, continued"
+    TITLE = "Lens 2, preservation: the bottleneck (continued)"
     N = 48
 
     def construct(self):
-        title = txt("Lens 2: the bottleneck", 40, C_FPS).to_edge(UP, buff=0.4)
+        title = txt("Lens 2, preservation: the bottleneck", 40, C_FPS).to_edge(UP, buff=0.4)
         self.play(FadeIn(title))
         self.chain()
         self.fano()
@@ -1062,7 +1079,7 @@ class S08_Fano(Explainer):
         geq = VGroup(*[MathTex(r"\ge", font_size=44, color=C_DIM).move_to([(xs[i] + xs[i + 1]) / 2, base + 0.8, 0])
                        for i in range(3)])
         full = txt("log₂ 48 ≈ 5.6 bits", 22, C_INFO).next_to(outlines[0], UP, buff=0.1)
-        bits_lab = txt("bits about the answer", 22, C_DIM).move_to([0, base - 0.3, 0])
+        bits_lab = txt("bits about the answer (illustrative amounts)", 22, C_DIM).move_to([0, base - 0.3, 0])
         eq = MathTex(r"H(Y)", r"\;\ge\;", r"I(X;\,Y)", r"\;\ge\;", r"I(Z;\,Y)", r"\;\ge\;", r"I(\hat{Y};\,Y)",
                      font_size=42).move_to([-1.4, 0.85, 0])
         eq[4].set_color(C_FPS)
@@ -1091,7 +1108,7 @@ class S08_Fano(Explainer):
         f_eq[0].set_color(C_FPS)
         name = txt("Fano's inequality", 26, C_FPS).next_to(f_eq, LEFT, buff=0.6)
         legend = MathTex(r"H(Y \mid Z)", r"\text{: bits still unknown after the frames}\qquad", r"P_e",
-                         r"\text{: error rate}\qquad", r"|\mathcal{Y}| = 48", r"\text{ classes}", font_size=28)
+                         r"\text{: error rate}\qquad", r"|\mathcal{Y}| = 48", r"\text{ equally likely classes}", font_size=26)
         legend.set_color(C_DIM).move_to([0, 1.7, 0])
         ax = Axes(x_range=[0, 6, 1], y_range=[0, 100, 25], x_length=7.0, y_length=2.7, tips=False,
                   axis_config={"color": GREY_B, "include_numbers": True, "font_size": 22, "stroke_width": 2})
@@ -1115,20 +1132,33 @@ class S08_Fano(Explainer):
         self.wait(1.8)
         self.play(Create(ax), FadeIn(xl), FadeIn(yl), run_time=1.0)
         self.play(Create(curve), FadeIn(region), FadeIn(reg_lab), Create(vline), FadeIn(vlab), run_time=1.8)
-        self.say(f"Naming one of 48 dives takes about 5.6 bits. If the frames leave 3 of them unknown,\n"
+        self.say(f"Naming one of 48 equally likely dives takes about 5.6 bits. If the frames leave 3 unknown,\n"
                  f"say because the spin was aliased, every model is wrong at least {p3:.0f}% of the time.", wait=0)
         self.play(GrowFromCenter(d3), FadeIn(l3), run_time=0.8)
         self.wait(3.4)
         self.say("If the frames say nothing about the dive, the best anyone can do is guess.", wait=0)
         self.play(GrowFromCenter(dH), FadeIn(lH), run_time=0.8)
         self.wait(2.0)
-        self.say("One caution: adding frames never raises this floor, since more observations\n"
-                 "can't remove information. Under a fixed budget, where the frames go decides it.", wait=3.6)
+        self.say("Careful: Fano links lost information to errors.\nIt does not say that more frames lose information.", wait=2.6)
+        plot = VGroup(ax, xl, yl, curve, region, reg_lab, vline, vlab, d3, l3, dH, lH)
+        link = MathTex(r"B\ \text{fixed:}\quad f\uparrow", r"\;\Rightarrow\;", r"n\downarrow\ \text{or}\ T\downarrow",
+                       r"\;\Rightarrow\;", r"I(Z;\,Y \mid Q)\ \text{may fall}", font_size=40)
+        link[0].set_color(C_FPS)
+        link[4].set_color(C_INFO)
+        link_box = SurroundingRectangle(link, buff=0.3, corner_radius=0.12, color=C_FPS, stroke_width=2)
+        link_grp = VGroup(link_box, link).move_to([0, -0.4, 0])
+        link_note = txt("n: tokens per frame    T: seconds covered", 22, C_DIM).next_to(link_grp, DOWN, buff=0.25)
+        self.say("Added on top of the frames you have, extra frames can't raise this floor.\n"
+                 "Under a fixed budget, they replace something: detail per frame, or coverage.", wait=0)
+        self.play(FadeOut(plot), run_time=0.6)
+        self.play(Create(link_box), Write(link), FadeIn(link_note), run_time=1.8)
+        self.wait(2.4)
+        self.say("That trade can squeeze out information the answer needs.\nThat is where the bottleneck binds.", wait=2.8)
         self.say("And whatever information survives still has to be found\namong all the other tokens. That is the third lens.",
                  wait=2.6)
 
 class S09_Dilution(Explainer):
-    TITLE = "Lens 3: attention dilution"
+    TITLE = "Lens 3, utilization: attention dilution"
 
     DELTA = 1.5
     W_ROW = 11.0
@@ -1166,57 +1196,66 @@ class S09_Dilution(Explainer):
         return VGroup(frame, green, lab).move_to(center)
 
     def construct(self):
-        title = txt("Lens 3: attention dilution", 40, C_FPS).to_edge(UP, buff=0.4)
+        title = txt("Lens 3, utilization: attention dilution", 40, C_FPS).to_edge(UP, buff=0.4)
         mc = np.array([-3.6, 2.3, 0])
-        formula = MathTex(r"m", "=", r"\frac{k\,e^{\Delta}}{k\,e^{\Delta} + (N-k)}", font_size=44).move_to([3.6, 2.2, 0])
-        legend_f = txt("k: event tokens    N: all tokens\nΔ: how much the event stands out", 22, C_DIM)
-        legend_f.move_to([3.6, 1.2, 0])
+        formula = MathTex(r"m", "=", r"\frac{k\,e^{\Delta}}{k\,e^{\Delta} + (N-k)}", "=",
+                          r"\frac{p\,e^{\Delta}}{p\,e^{\Delta} + 1 - p}", font_size=38).move_to([3.55, 2.2, 0])
+        legend_f = txt("k: event tokens    N: all tokens    p = k/N\nΔ: how much the event stands out", 22, C_DIM)
+        legend_f.move_to([3.55, 1.2, 0])
         query = txt("Q: how many somersaults?", 24, C_DIM).move_to([-4.3, 1.1, 0])
         key = VGroup(Square(0.22).set_fill(C_INFO, 0.95).set_stroke(width=0), txt("event (flight)", 20, C_INFO),
                      Square(0.22).set_fill(GREY_C, 0.95).set_stroke(width=0), txt("background", 20, GREY_C))
         key.arrange(RIGHT, buff=0.15).move_to([0, self.Y_ROW - 0.55, 0])
         key[2].shift(0.35 * RIGHT)
         key[3].shift(0.35 * RIGHT)
+        m_tag = tag("simplified single-head model")
+        m_tag.move_to([5.5, self.Y_ROW - 0.55, 0], aligned_edge=RIGHT)
 
         row = self.row(9, 6, 9)
         meter = self.meter(self.share(6, 24), mc)
         self.say("Whatever survives the sampler still has to be found\namong all the other tokens in the context.",
                  wait=1.6, anims=[FadeIn(title)])
         self.say("Attention hands out a fixed amount of focus across every token in the context.", wait=0)
-        self.play(FadeIn(query), LaggedStart(*[FadeIn(t) for t in row[0]], lag_ratio=0.03), FadeIn(key), run_time=1.4)
+        self.play(FadeIn(query), LaggedStart(*[FadeIn(t) for t in row[0]], lag_ratio=0.03), FadeIn(key),
+                  FadeIn(m_tag), run_time=1.4)
         self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in row[1]], lag_ratio=0.03), run_time=1.4)
-        self.play(FadeIn(meter), Write(formula), FadeIn(legend_f), run_time=1.6)
+        self.play(FadeIn(meter), Write(formula[:3]), FadeIn(legend_f), run_time=1.6)
         self.say("The event's share depends on how many tokens it has,\nand how strongly it stands out from the rest.",
-                 wait=2.4)
+                 wait=1.8)
+        self.say("Divide through by N: only p, the fraction of tokens carrying the evidence,\n"
+                 "and Δ matter. The total length drops out.", wait=0)
+        self.play(Write(formula[3:]), run_time=1.4)
+        self.wait(2.0)
 
         row2 = self.row(18, 12, 18)
         self.say("Double the frame rate uniformly: event and background double together.\n"
-                 "The share does not move; only the context gets longer.", wait=0)
+                 "p stays put, so the share stays put. Uniform densification alone doesn't dilute.", wait=0)
         self.play(Transform(row, row2), run_time=1.6)
         self.play(Indicate(meter[2], color=C_INFO), run_time=1.0)
-        self.wait(1.8)
+        self.wait(2.2)
 
         m3 = self.share(3, 48)
         row3 = self.row(22, 3, 23)
-        self.say("A longer video under the same budget leaves the event fewer tokens,\n"
-                 "and its share collapses. That is attention dilution.", wait=0)
+        self.say("Dilution needs irrelevant tokens to grow faster than the evidence, as in a longer\n"
+                 "video under the same budget. p falls, and the share collapses: attention dilution.", wait=0)
         self.play(Transform(row, row3), Transform(meter, self.meter(m3, mc)), run_time=1.6)
-        self.wait(1.8)
+        self.wait(2.2)
 
         need = MathTex(r"\Delta_{\text{needed}} = \ln\frac{m}{1-m} + \ln\frac{N-k}{k}", font_size=40)
-        need.move_to([3.6, 0.35, 0])
-        need_lab = txt("grows like log N", 22, C_FPS).next_to(need, DOWN, buff=0.12)
-        self.say("To hold its share, attention must get sharper as the context grows,\nroughly like the log of its length.",
-                 wait=0)
+        need.move_to([3.6, 0.3, 0])
+        need_lab = txt("with k fixed: grows like log N", 22, C_FPS).next_to(need, DOWN, buff=0.12)
+        self.say("If the evidence keeps a fixed number of tokens while the context grows,\n"
+                 "holding the share needs Δ to grow like log N.", wait=0)
         self.play(Write(need), FadeIn(need_lab), run_time=1.6)
         self.wait(1.8)
         fade_d = 0.7
-        self.say("Past the lengths it was trained on, a model doesn't sharpen enough.\n"
-                 "Attention flattens out: one cause of context rot.", wait=0)
+        self.say("And Δ itself can fall: coarser tokens under a fixed budget blur the evidence,\n"
+                 "and past its training lengths a model may not sharpen enough.", wait=0)
         self.play(Transform(row, self.row(22, 3, 23, delta=fade_d)),
                   Transform(meter, self.meter(self.share(3, 48, fade_d), mc)), run_time=2.0)
-        self.wait(2.4)
-        self.play(*[FadeOut(m) for m in (row, key, query, need, need_lab, formula, legend_f)], run_time=0.7)
+        self.wait(1.2)
+        self.say("Either way attention flattens: one proposed cause of context rot.", wait=2.2)
+        self.play(*[FadeOut(m) for m in (row, key, query, need, need_lab, formula, legend_f, m_tag)], run_time=0.7)
         self.vectors(meter, mc)
 
     def vectors(self, meter, mc):
@@ -1255,15 +1294,15 @@ class S09_Dilution(Explainer):
                   FadeIn(lab_ev), FadeIn(comp), FadeIn(comp_lab), run_time=1.6)
         self.add(out, lab_out)
         self.play(FadeIn(out), run_time=0.5)
-        self.say("Near-duplicate frames all point the same way. They don't average out:\n"
+        self.say("When background tokens dominate, near-duplicates don't average out:\n"
                  "they add up, and drag the output toward the background.", wait=3.2)
         m_new = self.share(30, 48)
-        self.say("Uniform sampling can't change the event's share. Moving the budget can.", wait=0)
+        self.say("Uniform sampling leaves p where it is. Moving the budget toward the evidence raises it.", wait=0)
         self.play(m_t.animate.set_value(m_new), Transform(comp, strip(30)),
                   Transform(meter, self.meter(m_new, mc2)), run_time=2.4)
         self.wait(2.4)
-        self.say("So the information can all be in the context and still go unused.\n"
-                 "Fano bounds the best case; dilution is why real models fall short of it.", wait=3.4)
+        self.say("So information can be in the context and still go unused. Fano bounds the best case;\n"
+                 "dilution is one reason real models can fall short of it.", wait=3.4)
         out.clear_updaters()
         lab_out.clear_updaters()
         self.clear_all()
@@ -1307,7 +1346,17 @@ class S10_Allocation(Explainer):
         self.wait(1.8)
         self.say("Uniform sampling ignores both. It spends the same on every second,\n"
                  "whatever the video and whatever the question.", wait=3.0)
-        self.play(*[FadeOut(m) for m in (a1, a2, a3, g1, g2, g3, times, equals, l1, l2, l3)], run_time=0.7)
+        self.say("Motion × relevance is a heuristic, not the optimum: a still but telling moment,\n"
+                 "like the stance before take-off, can be undervalued.", wait=3.0)
+        gain = MathTex(r"U(t \mid S, Q)", "=", r"I(Y;\, X_t \mid X_S,\, Q)", font_size=44).move_to([0, -1.75, 0])
+        gain[0].set_color(GREEN_B)
+        self.say("The principled target is marginal information gain: what frame t adds\n"
+                 "about the answer, given the frames S already chosen.", wait=0)
+        self.play(Write(gain), run_time=1.6)
+        self.wait(2.0)
+        self.say("It folds redundancy and the bottleneck into one quantity.\n"
+                 "Motion × relevance is a cheap proxy for it.", wait=2.8)
+        self.play(*[FadeOut(m) for m in (a1, a2, a3, g1, g2, g3, times, equals, l1, l2, l3, gain)], run_time=0.7)
 
     def water(self):
         base, H, sx = -2.05, 3.4, 1.65
@@ -1365,6 +1414,8 @@ class S10_Allocation(Explainer):
             num.add_updater(lambda m, i=i: m.set_value(float(np.round(alloc(level.get_value())[i] * kappa))))
             counters.add(num)
         cl = txt("frames", 20, C_TIME).next_to(counters, RIGHT, buff=0.25)
+        v_tag = tag("illustrative values")
+        v_tag.move_to([vessels[0]["x0"] - 0.1, top + 0.3, 0], aligned_edge=RIGHT)
         line = always_redraw(lambda: DashedLine([vessels[0]["x0"], min(level.get_value(), top), 0],
                                                 [vessels[-1]["x1"], min(level.get_value(), top), 0],
                                                 color=C_TIME, stroke_width=2))
@@ -1375,17 +1426,17 @@ class S10_Allocation(Explainer):
         self.say("Picture each part of the clip as a vessel:\nthe deeper it is, the more each frame there tells you.",
                  wait=2.4)
         self.add(water_m, line, counters)
-        self.play(FadeIn(cl), run_time=0.4)
+        self.play(FadeIn(cl), FadeIn(v_tag), run_time=0.4)
         self.say("Pour in a budget of 16 frames. The most valuable part fills first...", wait=0)
         self.play(level.animate.set_value(target), run_time=5.0, rate_func=linear)
         self.wait(0.6)
-        self.say("...until the next frame would be worth the same wherever it goes.\n"
-                 "That is water-filling, the optimal allocation.", wait=3.0)
+        self.say("...until the next frame would be worth the same wherever it goes. That is water-filling:\n"
+                 "optimal when each part's value saturates as frames are added.", wait=3.2)
         self.say("Uniform sampling ignores the depths. Maximizing the frame rate fills\n"
                  "every vessel to the brim. Adaptive sampling is a cheap way to pour.", wait=3.4)
         for m in (water_m, line, *counters):
             m.clear_updaters()
-        self.play(*[FadeOut(m) for m in (solids, walls, names, water_m, line, counters, cl)], run_time=0.7)
+        self.play(*[FadeOut(m) for m in (solids, walls, names, water_m, line, counters, cl, v_tag)], run_time=0.7)
 
 
 # --------------------------------------------------------------------------
@@ -1426,7 +1477,9 @@ class S11_Adaptive(Explainer):
         cdf = always_redraw(lambda: ax_F.plot(F_of, x_range=[0, max(s.get_value(), 0.002), 0.005],
                                               color=C_FPS, stroke_width=4))
         self.say("Add it up over time. The running total climbs fastest\nwhere importance is high.", wait=0)
-        self.play(Create(ax_F), FadeIn(lF), run_time=1.0)
+        a_tag = tag("illustrative model")
+        a_tag.move_to(ax_F.c2p(0.1, 0.95), aligned_edge=LEFT)
+        self.play(Create(ax_F), FadeIn(lF), FadeIn(a_tag), run_time=1.0)
         self.add(sweep, cdf)
         self.play(s.animate.set_value(6.0), run_time=4.0, rate_func=linear)
         sweep.clear_updaters()
@@ -1450,7 +1503,7 @@ class S11_Adaptive(Explainer):
         self.say("Where the total climbs fast, the frames bunch up.", wait=0)
         self.play(GrowFromCenter(brace), FadeIn(blab))
         self.wait(2.2)
-        self.play(*[FadeOut(m) for m in (ax_F, lF, cdf, hlines, vlines, ax_q, lq, gq, aq, sweep, ticks,
+        self.play(*[FadeOut(m) for m in (ax_F, lF, a_tag, cdf, hlines, vlines, ax_q, lq, gq, aq, sweep, ticks,
                                          brace, blab)], run_time=0.8)
         self.compare()
 
@@ -1529,7 +1582,8 @@ class S12_Guardrails(Explainer):
         tk1 = ticks_at(line.n2p, ts, color=C_FPS)
         formula = MathTex(r"q'(t) = (1-\lambda)\,q(t) + \lambda \cdot \text{uniform}", font_size=36)
         formula.move_to(c + 1.95 * DOWN)
-        self.say("Pure importance can go blind: whole-video questions and surprises\nneed some frames everywhere.", wait=0)
+        self.say("Pure importance can go blind: whole-video questions, surprises and\n"
+                 "still-but-telling moments need some frames everywhere.", wait=0)
         self.play(Create(ax), Create(g0), Create(line), LaggedStart(*[GrowFromCenter(k) for k in tk0], lag_ratio=0.05),
                   run_time=1.4)
         self.wait(1.0)
@@ -1609,41 +1663,120 @@ class S12_Guardrails(Explainer):
 
 
 # --------------------------------------------------------------------------
-# S13: recap
+# S13: from theory to evidence
 # --------------------------------------------------------------------------
-class S13_Recap(Explainer):
+class S13_Evidence(Explainer):
+    TITLE = "What would test this"
+
+    def construct(self):
+        title = txt("What would test this", 40, C_FPS).to_edge(UP, buff=0.4)
+        self.say("Everything so far is a model: physics, information theory and a stylized dive.\n"
+                 "None of it is measured yet.", wait=0, anims=[FadeIn(title)])
+        self.wait(1.8)
+        spec = [("Accuracy vs. frame rate", "does the gain level off, or reverse?"),
+                ("Real vs. duplicated frames", "new temporal information, or just more tokens?"),
+                ("Fixed frame rate, varying token budget", "does the bottleneck bind?"),
+                ("Uniform vs. adaptive sampling", "does moving frames help at the same budget?")]
+        heads = [txt(a, 28) for a, _ in spec]
+        x_q = -5.3 + max(h.width for h in heads) + 0.6
+        rows = VGroup()
+        for i, ((_, q), h) in enumerate(zip(spec, heads)):
+            y = 1.85 - 0.8 * i
+            num = txt(str(i + 1), 30, C_FPS).move_to([-5.8, y, 0])
+            h.move_to([-5.3 + h.width / 2, y, 0])
+            qt = txt(q, 24, C_DIM)
+            qt.move_to([x_q + qt.width / 2, y, 0])
+            rows.add(VGroup(num, h, qt))
+        if rows.width > 12.4:
+            rows.scale_to_fit_width(12.4)
+        rows.set_x(0)
+        foot = txt("on real Diving48 clips, with at least two VLM architectures", 24, C_INFO).move_to([0, -1.5, 0])
+        self.say("Four experiments would separate the three effects.", wait=0)
+        self.play(LaggedStart(*[FadeIn(r, shift=0.1 * RIGHT) for r in rows], lag_ratio=0.35), run_time=2.4)
+        self.play(FadeIn(foot))
+        self.wait(3.2)
+        self.play(FadeOut(rows), FadeOut(foot), run_time=0.7)
+        self.curves()
+        self.clear_all()
+
+    def curves(self):
+        ax = Axes(x_range=[0, 5, 1], y_range=[0, 1, 1], x_length=8.0, y_length=3.4, tips=False,
+                  axis_config={"color": GREY_B, "stroke_width": 2, "include_ticks": False})
+        ax.move_to([-1.0, 0.05, 0])
+        ticks = VGroup(*[txt(lab, 20, C_DIM).next_to(ax.c2p(x, 0), DOWN, buff=0.15)
+                         for x, lab in enumerate(["0.5", "1", "2", "4", "8", "16"])])
+        xl = txt("frames per second", 22, C_DIM).next_to(ax.x_axis, DOWN, buff=0.55).align_to(ax.x_axis, RIGHT)
+        yl = txt("accuracy", 22, C_DIM).rotate(PI / 2).next_to(ax.y_axis, LEFT, buff=0.3)
+        fixed_tok = ax.plot(lambda x: 0.3 + 0.45 * (1 - np.exp(-x / 1.1)) - 0.035 * max(0.0, x - 3.2) ** 2,
+                            x_range=[0, 5, 0.02], color=C_TOK, stroke_width=4)
+        fixed_bud = ax.plot(lambda x: 0.3 + 0.42 * np.exp(-((x - 2.3) / 1.5) ** 2),
+                            x_range=[0, 5, 0.02], color=C_FPS, stroke_width=4)
+        fixed_tok = DashedVMobject(fixed_tok, num_dashes=50)
+        fixed_bud = DashedVMobject(fixed_bud, num_dashes=50)
+        l_tok = txt("fixed tokens per frame:\nlevels off, may fall\nat long lengths", 22, C_TOK).move_to([5.0, 0.95, 0])
+        l_bud = txt("fixed total budget:\npeaks, then frames\nget too coarse", 22, C_FPS).move_to([5.0, -0.75, 0])
+        hyp = txt("hypotheses, not results", 26, C_WASTE, slant=ITALIC).move_to([-1.0, 2.3, 0])
+        self.say("Two curves to measure: with fixed tokens per frame, and with a fixed total budget.", wait=0)
+        self.play(Create(ax), FadeIn(ticks), FadeIn(xl), FadeIn(yl), FadeIn(hyp), run_time=1.2)
+        self.play(Create(fixed_tok), FadeIn(l_tok), run_time=1.6)
+        self.play(Create(fixed_bud), FadeIn(l_bud), run_time=1.6)
+        self.say("Drawn here as the shapes the three lenses predict, not as data.\n"
+                 "The experiments decide whether they hold.", wait=3.4)
+
+
+# --------------------------------------------------------------------------
+# S14: recap
+# --------------------------------------------------------------------------
+class S14_Recap(Explainer):
     TITLE = "Recap"
 
     def construct(self):
-        points = [
-            ("A higher frame rate helps only where the video changes fast.", C_FPS),
-            ("Beyond that, extra frames are redundant:\ntokens with little new information.", C_WASTE),
-            ("What the budget keeps about the answer caps accuracy (Fano),\n"
-             "and attention dilution keeps models below that cap.", C_INFO),
-            ("So spend frames by importance, with a floor, clips,\ntimestamps and a time-aware scorer.", C_TOK),
-        ]
-        rows = VGroup()
-        for s, col in points:
-            dot = Dot(radius=0.09, color=col)
-            t = txt(s, 32)
-            rows.add(VGroup(dot, t).arrange(RIGHT, buff=0.35, aligned_edge=UP))
-        for r in rows:
-            r[0].shift(0.13 * DOWN)
-        rows.arrange(DOWN, aligned_edge=LEFT, buff=0.42).move_to([0, 1.25, 0])
-        for (text, _), r in zip(points, rows):
-            self.narrate(text)
-            self.play(FadeIn(r, shift=0.15 * RIGHT), run_time=0.9)
-            self.wait(2.2)
-        self.narrate("Not more frames. Better-placed frames.")
-        tag = txt("Not more frames. Better-placed frames.", 46, C_FPS).move_to([0, -1.75, 0])
-        self.play(Write(tag), run_time=1.8)
-        self.wait(2.2)
+        t_top = ("Higher sampling rates give finer temporal observations,\n"
+                 "but not proportionally more task-relevant information.")
+        top = txt(t_top, 32).move_to([0, 2.8, 0])
+        stages = [("Acquisition", "temporal redundancy limits\nwhat each new frame adds", C_WASTE),
+                  ("Preservation", "a finite budget limits\nwhat survives", C_INFO),
+                  ("Utilization", "attention dilution may limit\nwhat the model uses", C_TOK)]
+        boxes = VGroup()
+        for name, desc, col in stages:
+            box = RoundedRectangle(width=3.9, height=1.7, corner_radius=0.15, color=col, stroke_width=2.5)
+            head = txt(name, 32, col)
+            body = txt(desc, 22, C_DIM)
+            if body.width > box.width - 0.4:
+                body.scale_to_fit_width(box.width - 0.4)
+            VGroup(head, body).arrange(DOWN, buff=0.2).move_to(box)
+            boxes.add(VGroup(box, head, body))
+        boxes.arrange(RIGHT, buff=0.6).move_to([0, 0.95, 0])
+        arrows = [Arrow(boxes[i].get_right(), boxes[i + 1].get_left(), buff=0.08, stroke_width=3, color=GREY_B)
+                  for i in range(2)]
+        t_goal = ("Under a finite budget, the goal is not the highest sampling rate,\n"
+                  "but the most task-relevant information acquired, preserved and used.")
+        goal = txt(t_goal, 28).move_to([0, -0.75, 0])
+        t_tag = "Not more frames. Better-placed frames."
+        tagline = txt(t_tag, 46, C_FPS).move_to([0, -1.8, 0])
         credits = txt(
+            "All numbers come from basic physics or a toy model; no measured results are shown.\n"
             "Diving example: synthetic, in the style of Diving48 (Li, Li & Vasconcelos, ECCV 2018).  Lenses: data-processing and Fano\n"
             "inequalities; information bottleneck (Tishby, Pereira & Bialek, 1999); usable information (Xu et al., 2020); attention fading\n"
             "(Scalable-Softmax, 2025); context rot (Chroma, 2025).  Ideas distilled from frame and token allocation (Apollo, Opt-Visor),\n"
             "high-frame-rate video LLMs (F-16, MotionBench) and adaptive selection (AKS, BOLT, F2C, LoHi, KFS-Bench).",
-            18, C_DIM).to_edge(DOWN, buff=0.4)
+            17, C_DIM).to_edge(DOWN, buff=0.35)
+        self.narrate(t_top)
+        self.play(FadeIn(top, shift=0.1 * UP), run_time=1.0)
+        self.wait(3.0)
+        for i, ((name, desc, _), b) in enumerate(zip(stages, boxes)):
+            self.narrate(f"{name}: {' '.join(desc.split())}.")
+            anims = [FadeIn(b, shift=0.1 * RIGHT)]
+            if i > 0:
+                anims.insert(0, GrowArrow(arrows[i - 1]))
+            self.play(*anims, run_time=0.9)
+            self.wait(1.9)
+        self.narrate(t_goal)
+        self.play(FadeIn(goal), run_time=1.0)
+        self.wait(3.8)
+        self.narrate(t_tag)
+        self.play(Write(tagline), run_time=1.8)
+        self.wait(2.0)
         self.play(FadeIn(credits))
-        self.wait(4.0)
+        self.wait(4.5)
         self.play(*[FadeOut(m) for m in self.mobjects], run_time=1.2)
