@@ -2,6 +2,8 @@
 
 A 3Blue1Brown-style animated explainer, made with [Manim Community](https://www.manim.community/). It explains the gains and losses of pushing a video-language model's input frame rate up, and why adaptive frame sampling is a better use of a fixed token budget. It runs about 8 minutes at 1920×1080, 30 fps.
 
+The rendered video is committed here as [`fps_explainer.mp4`](fps_explainer.mp4). Re-running `./render.sh` overwrites it.
+
 The argument is built from first principles. No benchmark numbers from papers appear on screen. Every quantity comes from basic physics or from the toy diver model in `diver.py`.
 
 ## Story
