@@ -1,0 +1,1076 @@
+"""A 3Blue1Brown-style explainer about frame sampling for video-language models.
+
+Is a higher frame rate always better? The video argues from first principles:
+
+  S1  A dive, and why its label is a description of motion.
+  S2  Frames, tokens and a fixed budget:  N = f x T x n <= B.
+  S3  What a higher frame rate buys: below ~2 frames per turn, spin aliases.
+  S4  Why maximising it everywhere is wasteful: information is uneven in time.
+  S5  What it costs: compute, attention, sequence length and redundancy.
+  S6  The question decides which moments matter.
+  S7  Adaptive sampling: put frames where importance is high (inverse CDF).
+  S8  Guardrails: keep a floor, take clips, stamp the time, score cheaply.
+  S9  Recap.
+
+The diving example is synthetic (see diver.py): a Diving48-style dive class,
+"Back, 3½ somersaults, tuck", from a 10 m platform. No numbers from papers
+are shown; every quantity comes from the toy model or from basic physics.
+
+Render everything with ./render.sh, or one scene with
+    manim -qh fps_explainer.py S3_Aliasing
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import subprocess
+import tempfile
+
+import numpy as np
+from manim import *
+
+import diver as D
+
+# Optional: path to a real Diving48 clip, shown at the start of S1.
+REAL_CLIP = os.environ.get("DIVING48_CLIP")
+
+FONT = "CMU Serif"
+C_FPS = YELLOW
+C_TIME = BLUE
+C_TOK = TEAL
+C_INFO = GREEN
+C_WASTE = RED
+C_MISS = ORANGE
+C_DIM = GREY_B
+C_FAINT = GREY_D
+SPIN = 3.0  # turns per second while tucked (diver.OMEGA_TUCK is ~3.0)
+TUCK = D.POSES["tuck"]
+PHASES = [
+    ("ready", 0.0, 1.0),
+    ("take-off", 1.0, D.T_TAKEOFF),
+    ("flight", D.T_TAKEOFF, D.T_ENTRY),
+    ("entry", D.T_ENTRY, 4.25),
+    ("ripples", 4.25, D.CLIP_LEN),
+]
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def txt(s: str, size: float = 30, color=WHITE, **kw) -> Text:
+    return Text(s, font=FONT, font_size=size, color=color, **kw)
+
+
+def window(t, a, b, e=0.05):
+    t = np.asarray(t, dtype=float)
+    return 1.0 / (1.0 + np.exp(-(t - a) / e)) / (1.0 + np.exp(-(b - t) / e))
+
+
+def wrap_angle(a: float) -> float:
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def sample_times(f: float, a: float, b: float) -> list[float]:
+    n = int(round(f * (b - a)))
+    return [a + (k + 0.5) / f for k in range(n)]
+
+
+def ticks_at(point, ts, color=C_FPS, h=0.2, width=4.0) -> VGroup:
+    return VGroup(*[Line(point(t) + h * UP, point(t) + h * DOWN, color=color,
+                         stroke_width=width) for t in ts])
+
+
+def row_of(mobs, gap: float, y: float) -> VGroup:
+    return VGroup(*mobs).arrange(RIGHT, buff=gap).move_to([0, y, 0])
+
+
+def flight_band(line: NumberLine, y_off: float = 0.38, label: bool = True) -> VGroup:
+    a, b = line.n2p(D.T_TAKEOFF), line.n2p(D.T_ENTRY)
+    band = Rectangle(width=b[0] - a[0], height=0.09, stroke_width=0).set_fill(C_INFO, 0.85)
+    band.move_to((a + b) / 2 + y_off * UP)
+    g = VGroup(band)
+    if label:
+        g.add(txt("flight", 22, C_INFO).next_to(band, UP, buff=0.08))
+    return g
+
+
+def clock_readout(clock: ValueTracker) -> VGroup:
+    lab = MathTex("t=", font_size=34, color=C_DIM)
+    num = DecimalNumber(0.0, num_decimal_places=2, font_size=34, color=C_DIM)
+    unit = MathTex(r"\mathrm{s}", font_size=34, color=C_DIM)
+    g = VGroup(lab, num, unit).arrange(RIGHT, buff=0.1)
+    g.to_corner(UR, buff=0.45)
+    num.add_updater(lambda m: m.set_value(clock.get_value()))
+    return g
+
+
+def extract_frames(path: str, fps: int = 15, seconds: float = 8.0, height: int = 540) -> list[str]:
+    out = tempfile.mkdtemp(prefix="diving48_")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-t", str(seconds),
+                    "-vf", f"fps={fps},scale=-2:{height}", os.path.join(out, "f_%04d.png")], check=True)
+    return sorted(glob.glob(os.path.join(out, "f_*.png")))
+
+
+def importance(t, floor=0.15):
+    """Importance for "How many somersaults?": change rate x relevance."""
+    t = np.atleast_1d(np.asarray(t, dtype=float))
+    need = np.array([D.needed_fps_smooth(x) for x in t])
+    return need * window(t, D.T_TAKEOFF, D.T_ENTRY) + floor
+
+
+GRID = np.linspace(0.0, D.CLIP_LEN, 1201)
+
+
+def cdf_of(q: np.ndarray) -> np.ndarray:
+    c = np.concatenate([[0.0], np.cumsum(0.5 * (q[1:] + q[:-1]) * np.diff(GRID))])
+    return c / c[-1]
+
+
+def inverse_cdf_samples(cdf: np.ndarray, n: int) -> np.ndarray:
+    return np.interp((np.arange(n) + 0.5) / n, cdf, GRID)
+
+
+Q_IMP = importance(GRID)
+F_IMP = cdf_of(Q_IMP)
+N_SAMPLES = 16
+ADAPTIVE = inverse_cdf_samples(F_IMP, N_SAMPLES)
+UNIFORM = np.array(sample_times(N_SAMPLES / D.CLIP_LEN, 0.0, D.CLIP_LEN))
+
+
+def in_flight(ts) -> list[float]:
+    return [t for t in ts if D.T_TAKEOFF <= t <= D.T_ENTRY]
+
+
+class Explainer(Scene):
+    """Shared caption handling. Captions sit at the bottom of the frame."""
+
+    def setup(self):
+        self.caption = None
+
+    def say(self, text: str, wait: float | None = None, t2c=None, anims=(), run_time=0.5):
+        new = txt(text, 30, GREY_A, t2c=t2c or {})
+        if new.width > 13.0:
+            new.scale_to_fit_width(13.0)
+        new.to_edge(DOWN, buff=0.38)
+        group = [FadeIn(new, shift=0.08 * UP), *anims]
+        if self.caption is not None:
+            group.append(FadeOut(self.caption, shift=0.08 * UP))
+        self.play(*group, run_time=run_time)
+        self.caption = new
+        if wait is None:
+            wait = max(1.4, 0.3 * len(text.split()))
+        if wait > 0:
+            self.wait(wait)
+
+    def unsay(self, run_time=0.4):
+        if self.caption is not None:
+            self.play(FadeOut(self.caption), run_time=run_time)
+            self.caption = None
+
+    def clear_all(self, run_time=0.7):
+        mobs = list(self.mobjects)
+        for m in mobs:
+            m.clear_updaters()
+        if mobs:
+            self.play(*[FadeOut(m) for m in mobs], run_time=run_time)
+        self.remove(*self.mobjects)
+        self.caption = None
+
+
+# --------------------------------------------------------------------------
+# S1: the hook
+# --------------------------------------------------------------------------
+class S1_Hook(Explainer):
+    def construct(self):
+        title = txt("Is a higher frame rate always better?", 54)
+        sub = txt("Frame sampling for video-language models, from first principles", 28, C_DIM)
+        VGroup(title, sub).arrange(DOWN, buff=0.45)
+        self.play(Write(title), run_time=2.0)
+        self.play(FadeIn(sub, shift=0.15 * UP))
+        self.wait(2.0)
+        self.play(FadeOut(title), FadeOut(sub))
+        if REAL_CLIP:
+            self.real_clip(REAL_CLIP)
+
+        clock = ValueTracker(0.0)
+        back, front = D.world_back(), D.world_front()
+        diver = always_redraw(lambda: D.diver_at(clock.get_value()))
+        splash = always_redraw(lambda: D.splash_at(clock.get_value()))
+        readout = clock_readout(clock)
+        self.play(FadeIn(back), FadeIn(front), FadeIn(readout))
+        self.add(back, diver, front, splash)
+        self.say("Here is a dive, in real time.", wait=0.4)
+        self.play(clock.animate.set_value(D.CLIP_LEN), run_time=D.CLIP_LEN, rate_func=linear)
+        self.say("Blink and you miss it: the flight lasts about a second and a half.", wait=1.6)
+
+        slow = txt("slow motion ×4", 26, C_FPS).next_to(readout, DOWN, aligned_edge=RIGHT, buff=0.2)
+        clock.set_value(1.7)
+        self.play(FadeIn(slow), run_time=0.4)
+        card = self.label_card()
+        self.say("In Diving48, a model has to name the dive: one of 48 classes.", wait=0)
+        self.play(clock.animate.set_value(4.1),
+                  LaggedStart(*[FadeIn(m, shift=0.1 * RIGHT) for m in card], lag_ratio=0.3),
+                  run_time=9.6, rate_func=linear)
+        self.say("Every part of the label describes motion.\nA single frame shows a pose, not a dive.", wait=2.8)
+        self.say("So should a model simply watch at a higher frame rate?", wait=2.2)
+        self.clear_all()
+
+    def real_clip(self, path: str, fps: int = 15):
+        paths = extract_frames(path, fps=fps)
+        if not paths:
+            return
+        imgs = [ImageMobject(p).scale_to_fit_width(9.0).move_to([0, 0.35, 0]) for p in paths]
+        label = txt("A real clip from Diving48", 30, C_DIM).next_to(imgs[0], UP, buff=0.25)
+        self.play(FadeIn(imgs[0]), FadeIn(label))
+        cur = imgs[0]
+        for im in imgs[1:]:
+            self.remove(cur)
+            self.add(im)
+            cur = im
+            self.wait(1 / fps)
+        self.say("Below, a stylized diver stands in for clips like this,\nso that every number is under our control.",
+                 wait=1.0)
+        self.play(FadeOut(cur), FadeOut(label))
+        self.unsay()
+
+    def label_card(self):
+        q = txt("Which dive is this?", 36)
+        spec = [("Back", "seen at take-off", BLUE_B), ("3½ somersaults", "seen in flight", C_INFO),
+                ("no twist", "seen in flight", C_INFO), ("tuck", "seen in flight", C_INFO)]
+        chips, notes = [], []
+        for label, note, col in spec:
+            t = txt(label, 30)
+            chips.append(VGroup(SurroundingRectangle(t, color=col, buff=0.14, corner_radius=0.1,
+                                                     stroke_width=2.5), t))
+            notes.append(txt("← " + note, 24, C_DIM))
+        col_chips = VGroup(*chips).arrange(DOWN, aligned_edge=LEFT, buff=0.25)
+        block = VGroup(q, col_chips).arrange(DOWN, aligned_edge=LEFT, buff=0.45)
+        block.to_edge(LEFT, buff=0.75).shift(0.5 * UP)
+        x_note = max(c.get_right()[0] for c in chips) + 0.3
+        for c, n in zip(chips, notes):
+            n.move_to([x_note + n.width / 2, c.get_center()[1], 0])
+        return [q, *[VGroup(c, n) for c, n in zip(chips, notes)]]
+
+
+# --------------------------------------------------------------------------
+# S2: frames, tokens and the budget
+# --------------------------------------------------------------------------
+class S2_Budget(Explainer):
+    W = 11.6
+    Y_LINE, Y_ROW, Y_BAR = 1.5, -0.1, -1.75
+
+    def construct(self):
+        line = NumberLine(x_range=[0, 6, 1], length=self.W, include_numbers=True, font_size=24,
+                          color=GREY_B).move_to([0, self.Y_LINE, 0])
+        tlab = txt("time (s)", 22, C_DIM).next_to(line, RIGHT, buff=0.2)
+        band = flight_band(line)
+        self.play(Create(line), FadeIn(tlab), FadeIn(band))
+        self.say("A video model never watches the video itself.\nIt sees frames, sampled from it.", wait=0.2)
+
+        ts = sample_times(1, 1.0, 5.0)
+        cover = self.coverage(line, 1.0, 5.0)
+        ticks = ticks_at(line.n2p, ts)
+        frames = row_of([D.snapshot(t, 2.6) for t in ts], 0.3, self.Y_ROW)
+        links = self.links(ticks, frames)
+        self.play(FadeIn(cover), LaggedStart(*[GrowFromCenter(k) for k in ticks], lag_ratio=0.2))
+        self.play(LaggedStart(*[FadeIn(f, shift=0.2 * DOWN) for f in frames], lag_ratio=0.2),
+                  Create(links), run_time=1.6)
+        self.wait(1.2)
+
+        self.say("Each frame is cut into patches, called tokens.", wait=0.2)
+        grids = VGroup(*[self.grid_over(f, 16, 10) for f in frames])
+        self.play(Create(grids), run_time=1.4)
+        pix = row_of([D.pixel_frame(t, 2.6, 16, 10) for t in ts], 0.3, self.Y_ROW)
+        self.play(FadeOut(frames), FadeOut(grids), FadeIn(pix), run_time=1.0)
+        self.wait(0.8)
+
+        eq = MathTex("N", "=", "f", r"\times", "T", r"\times", "n", r"\le", "B", font_size=50)
+        for i, c in ((2, C_FPS), (4, C_TIME), (6, C_TOK)):
+            eq[i].set_color(c)
+        eq.move_to([-3.5, 3.4, 0])
+        legend = txt("f frames per second  ·  T seconds covered  ·  n tokens per frame  ·  B token budget",
+                     21, C_DIM, t2c={"f frames per second": C_FPS, "T seconds covered": C_TIME,
+                                     "n tokens per frame": C_TOK})
+        legend.move_to([0, 2.78, 0])
+        nums = self.numbers(1, 4, 160)
+        bar_label = txt("token budget   B = 640", 22).move_to([0, self.Y_BAR + 0.42, 0]).align_to(line, LEFT)
+        outline, segs = self.budget_bar(4)
+        self.say("The model has a fixed budget of tokens, set by its context and compute.", wait=0)
+        self.play(Write(eq), FadeIn(legend), run_time=1.6)
+        self.play(FadeIn(bar_label), Create(outline), LaggedStart(*[GrowFromEdge(s, LEFT) for s in segs],
+                                                                  lag_ratio=0.25), FadeIn(nums), run_time=1.6)
+        self.wait(2.2)
+
+        state = dict(ticks=ticks, frames=pix, links=links, segs=segs, nums=nums, cover=cover)
+
+        def go(f, a, b, cols, rows, w, gap, n_tok, T_sec, caption, wait=2.4):
+            ts = sample_times(f, a, b)
+            new_ticks = ticks_at(line.n2p, ts)
+            new_frames = row_of([D.pixel_frame(t, w, cols, rows) for t in ts], gap, self.Y_ROW)
+            new_links = self.links(new_ticks, new_frames)
+            _, new_segs = self.budget_bar(len(ts))
+            new_nums = self.numbers(f, T_sec, n_tok)
+            new_cover = self.coverage(line, a, b)
+            self.say(caption, wait=0)
+            self.play(Transform(state["ticks"], new_ticks), FadeOut(state["frames"]), FadeIn(new_frames),
+                      Transform(state["links"], new_links), Transform(state["segs"], new_segs),
+                      Transform(state["nums"], new_nums), Transform(state["cover"], new_cover),
+                      run_time=1.6)
+            state["frames"] = new_frames
+            self.wait(wait)
+
+        go(2, 1.0, 5.0, 11, 7, 1.35, 0.11, 80, 4,
+           "Double the frame rate, and each frame must make do with half the tokens.")
+        self.play(Indicate(state["nums"][2]), Indicate(state["nums"][6]), run_time=1.2)
+        go(4, 1.0, 5.0, 8, 5, 0.68, 0.05, 40, 4,
+           "Double it again, and the diver dissolves into a few blocks.")
+        go(4, 2.5, 3.5, 16, 10, 2.6, 0.3, 160, 1,
+           "Or keep the detail, and watch only one second of the clip.")
+        self.say("A higher frame rate is never free:\nit is paid for with detail, or with coverage.", wait=0,
+                 t2c={"detail": C_TOK, "coverage": C_TIME})
+        self.play(Circumscribe(eq[2:7], color=C_FPS, time_width=0.6), run_time=1.6)
+        self.wait(2.4)
+        self.clear_all()
+
+    def coverage(self, line, a, b):
+        x0, x1 = line.n2p(a)[0], line.n2p(b)[0]
+        r = Rectangle(width=x1 - x0, height=0.46, stroke_color=C_TIME, stroke_width=2)
+        return r.set_fill(C_TIME, 0.16).move_to([(x0 + x1) / 2, self.Y_LINE, 0])
+
+    def links(self, ticks, frames):
+        return VGroup(*[Line(k.get_bottom(), f.get_top(), stroke_width=1.5, color=C_FAINT)
+                        for k, f in zip(ticks, frames)])
+
+    def grid_over(self, frame, cols, rows):
+        w, h = frame.width, frame.height
+        c = frame.get_center()
+        g = VGroup()
+        for i in range(1, cols):
+            x = c[0] - w / 2 + i * w / cols
+            g.add(Line([x, c[1] - h / 2, 0], [x, c[1] + h / 2, 0], stroke_width=1, color=C_TOK))
+        for j in range(1, rows):
+            y = c[1] - h / 2 + j * h / rows
+            g.add(Line([c[0] - w / 2, y, 0], [c[0] + w / 2, y, 0], stroke_width=1, color=C_TOK))
+        return g
+
+    def numbers(self, f, T_sec, n):
+        m = MathTex("640", "=", str(f), r"\times", str(T_sec), r"\times", str(n), font_size=50)
+        m[2].set_color(C_FPS)
+        m[4].set_color(C_TIME)
+        m[6].set_color(C_TOK)
+        return m.move_to([3.6, 3.4, 0])
+
+    def budget_bar(self, k):
+        outline = Rectangle(width=self.W, height=0.42, stroke_color=WHITE, stroke_width=2)
+        outline.move_to([0, self.Y_BAR, 0])
+        gap = 0.04
+        w = (self.W - gap * (k + 1)) / k
+        segs = VGroup()
+        for i in range(k):
+            s = Rectangle(width=w, height=0.3, stroke_width=0).set_fill(C_TOK, 0.9 if i % 2 == 0 else 0.55)
+            s.move_to([-self.W / 2 + gap + w / 2 + i * (w + gap), self.Y_BAR, 0])
+            segs.add(s)
+        return outline, segs
+
+
+# --------------------------------------------------------------------------
+# S3: what a higher frame rate buys (aliasing)
+# --------------------------------------------------------------------------
+class S3_Aliasing(Explainer):
+    SLOWMO = 6.0
+
+    def construct(self):
+        self.part_strobe()
+        self.part_wheel()
+        self.part_rule()
+
+    # -- 2 fps versus 12 fps over the flight --------------------------------
+    def part_strobe(self):
+        back, front = D.world_back(), D.world_front()
+        path = ParametricFunction(lambda u: np.array([*D.com_at(u), 0.0]),
+                                  t_range=[D.T_TAKEOFF, D.T_ENTRY], stroke_width=2, color=C_FAINT)
+        path = DashedVMobject(path, num_dashes=45)
+        stand = D.diver_at(0.0)
+        self.play(FadeIn(back), FadeIn(front), FadeIn(stand))
+        self.add(back, stand, front)
+        self.say("First: what does a higher frame rate buy?\nLet's sample only the flight.", wait=0.3)
+        self.play(FadeOut(stand), Create(path), run_time=1.2)
+
+        ts2 = sample_times(2, D.T_TAKEOFF, D.T_ENTRY)
+        dots2 = VGroup(*[Dot([*D.com_at(t), 0], radius=0.06, color=C_FPS) for t in ts2])
+        ghosts2 = VGroup(*[D.diver_at(t) for t in ts2])
+        head2 = txt("2 frames per second", 36, C_FPS).move_to([-3.7, 3.1, 0])
+        strip2 = VGroup(*[D.snapshot(t, 1.9, zoom=1.9) for t in ts2]).arrange(RIGHT, buff=0.2)
+        strip2.next_to(head2, DOWN, buff=0.4)
+        self.say("At 2 frames per second, the whole flight is three poses.", wait=0)
+        self.play(FadeIn(head2), LaggedStart(*[AnimationGroup(GrowFromCenter(d), FadeIn(g))
+                                               for d, g in zip(dots2, ghosts2)], lag_ratio=0.4),
+                  run_time=1.6)
+        self.play(LaggedStart(*[FadeIn(s, shift=0.2 * UP) for s in strip2], lag_ratio=0.3), run_time=1.2)
+        qm = txt("How many somersaults?", 32).next_to(strip2, DOWN, buff=0.45)
+        self.play(Write(qm))
+        self.say("Half a turn? One and a half? Two and a half?\nThese frames can't tell them apart.", wait=2.6)
+
+        ts12 = sample_times(12, D.T_TAKEOFF, D.T_ENTRY)
+        dots12 = VGroup(*[Dot([*D.com_at(t), 0], radius=0.045, color=C_FPS) for t in ts12])
+        head12 = txt("12 frames per second", 36, C_FPS).move_to([-3.7, 3.1, 0])
+        strip12 = VGroup(*[D.snapshot(t, 1.05, zoom=1.9) for t in ts12])
+        strip12.arrange_in_grid(rows=3, cols=6, buff=(0.08, 0.12)).next_to(head12, DOWN, buff=0.35)
+        self.say("At 12 frames per second, each frame is a quarter turn later.", wait=0)
+        self.play(FadeOut(VGroup(head2, strip2, qm, ghosts2, dots2)), FadeIn(head12), run_time=0.8)
+        self.play(LaggedStart(*[GrowFromCenter(d) for d in dots12], lag_ratio=0.08),
+                  LaggedStart(*[FadeIn(s, shift=0.1 * UP) for s in strip12], lag_ratio=0.08), run_time=2.6)
+        self.say("Now you can follow every turn, and count three and a half.", wait=2.4)
+        self.clear_all()
+
+    # -- the wagon-wheel effect -------------------------------------------
+    def part_wheel(self):
+        H = 2.5
+        c_true = np.array([-4.5, 0.55, 0.0])
+        c_seen = np.array([-0.35, 0.55, 0.0])
+        c_dial = np.array([4.35, 0.55, 0.0])
+        R = 1.25
+        phi = ValueTracker(0.35)
+        alpha0 = np.arctan2(*(D.place(TUCK, 0.0, np.zeros(2), 1.0)["C"])[::-1])
+
+        def alpha(ph):
+            return alpha0 + ph
+
+        def on_dial(a, r=R):
+            return c_dial + r * np.array([np.cos(a), np.sin(a), 0.0])
+
+        true_d = always_redraw(lambda: D.diver_pose(TUCK, phi.get_value(), c_true, H))
+        lab_true = txt("what happens", 30, C_DIM).move_to(c_true + 2.15 * UP)
+        slow = txt("slow motion ×6", 22, C_DIM).move_to(c_true + 1.65 * DOWN)
+        box = RoundedRectangle(width=2.9, height=2.7, corner_radius=0.15, color=C_FPS,
+                               stroke_width=2.5).move_to(c_seen)
+        lab_seen = txt("what the model sees", 30, C_FPS).move_to(c_seen + 2.15 * UP)
+        dial = Circle(radius=R, color=GREY_C, stroke_width=2).move_to(c_dial)
+        hub = Dot(c_dial, radius=0.04, color=GREY_C)
+        lab_dial = txt("head position in each frame", 26, C_DIM).move_to(c_dial + 2.15 * UP)
+        tracer = always_redraw(lambda: Dot(on_dial(alpha(phi.get_value())), radius=0.07, color=GREY_A))
+        spin = Arc(radius=1.45, start_angle=-0.4, angle=1.6, arc_center=c_true, color=C_INFO,
+                   stroke_width=4).add_tip(tip_length=0.2)
+        spin_lab = txt("backward", 24, C_INFO).next_to(spin, RIGHT, buff=0.1).shift(0.3 * UP)
+
+        self.play(FadeIn(lab_true), FadeIn(true_d), FadeIn(slow))
+        self.say("Zoom in on the tuck. The diver spins backward, about 3 turns per second.", wait=0)
+        self.play(phi.animate.increment_value(2 * np.pi * SPIN / self.SLOWMO * 2.5), Create(spin),
+                  FadeIn(spin_lab), run_time=2.5, rate_func=linear)
+        self.play(FadeIn(lab_seen), Create(box), FadeIn(lab_dial), Create(dial), FadeIn(hub), FadeIn(tracer),
+                  phi.animate.increment_value(2 * np.pi * SPIN / self.SLOWMO * 1.2), run_time=1.2,
+                  rate_func=linear)
+
+        def readout(fps, per_frame, verdict, color):
+            t = txt(f"{fps} frames/s   ·   {per_frame} turn between frames   ·   looks {verdict}", 30,
+                    t2c={f"{fps} frames/s": C_FPS, f"looks {verdict}": color})
+            return t.move_to([0, -1.85, 0])
+
+        def run(fps, n, per_frame, verdict, color, caption):
+            step = 2 * np.pi * SPIN / fps
+            disp = self.SLOWMO / fps
+            info = readout(fps, per_frame, verdict, color)
+            self.say(caption, wait=0)
+            self.play(FadeIn(info), run_time=0.5)
+            seen, prev = None, None
+            marks = VGroup()
+            for k in range(n):
+                ph = phi.get_value()
+                a = alpha(ph)
+                new_seen = D.diver_pose(TUCK, ph, c_seen, H)
+                mark = Dot(on_dial(a), radius=0.085, color=C_FPS)
+                label = txt(str(k + 1), 20, C_FPS).move_to(on_dial(a, R + 0.3 + 0.22 * (k if fps == 3 else 0)))
+                anims = [FadeIn(mark, scale=1.6), FadeIn(label)]
+                if prev is not None:
+                    d = wrap_angle(a - prev)
+                    if abs(d) > 0.05:
+                        arc = Arc(radius=R - 0.28, start_angle=prev, angle=d, arc_center=c_dial,
+                                  color=color, stroke_width=5).add_tip(tip_length=0.16)
+                        anims.append(Create(arc))
+                        marks.add(arc)
+                if seen is not None:
+                    self.remove(seen)
+                self.add(new_seen)
+                seen = new_seen
+                marks.add(mark, label)
+                flash = box.copy().set_stroke(C_FPS, width=7)
+                anims.append(FadeOut(flash))
+                self.play(phi.animate.increment_value(step), *anims, run_time=disp, rate_func=linear)
+                prev = a
+            self.wait(1.4)
+            self.play(FadeOut(marks), FadeOut(seen), FadeOut(info), run_time=0.6)
+
+        run(12, 7, "¼", "backward ✓", C_INFO, "Sample at 12 frames per second: a quarter turn between frames.")
+        run(4, 6, "¾", "forward ✗", C_WASTE,
+            "At 4 frames per second, each step is ¾ turn backward, which looks like ¼ turn forward.")
+        self.say("A backward spin now looks like a forward one, and the label would change.", wait=1.8)
+        run(3, 4, "1", "frozen ✗", C_WASTE, "At 3 frames per second, it lands on the same pose every time.")
+        self.say("This is the wagon-wheel effect, and it is why spinning wheels\nlook like they turn backward on film.",
+                 wait=2.6)
+        self.clear_all()
+
+    # -- the sampling rule, from physics --------------------------------------
+    def part_rule(self):
+        rule = MathTex(r"f_{\text{sample}}", ">", "2", r"\times", r"f_{\text{spin}}", font_size=66)
+        rule[0].set_color(C_FPS)
+        rule[4].set_color(C_INFO)
+        rule.move_to([0, 2.95, 0])
+        expl = txt("More than two frames per turn, or you cannot tell which way it spins.", 30)
+        expl.next_to(rule, DOWN, buff=0.35)
+        name = txt("(the Nyquist rate)", 26, C_DIM).next_to(expl, DOWN, buff=0.15)
+        self.say("The rule behind all three cases:", wait=0, anims=[Write(rule)], run_time=1.4)
+        self.play(FadeIn(expl), FadeIn(name))
+        self.wait(2.2)
+
+        lines = VGroup(
+            MathTex(r"t_{\text{fall}}", "=", r"\sqrt{2h/g}", "=",
+                    r"\sqrt{2 \times 10\,\text{m} \,/\, 9.8\,\text{m/s}^2}", r"\approx 1.4\,\text{s}"),
+            MathTex(r"f_{\text{spin}}", r"\approx", r"\frac{3.5\ \text{turns}}{1.4\ \text{s}}",
+                    r"\approx 2.5\ \text{turns/s}", r"\quad (\approx 3\ \text{while tucked})"),
+            MathTex(r"f_{\text{sample}}", ">", r"2 \times 3", "=", r"6\ \text{fps}",
+                    r"\quad (\text{to follow it: } \approx 12\ \text{fps})"),
+        ).arrange(DOWN, buff=0.38, aligned_edge=LEFT).scale(0.85)
+        lines.move_to([0, -0.8, 0])
+        lines[0][0].set_color(C_TIME)
+        lines[1][0].set_color(C_INFO)
+        lines[2][0].set_color(C_FPS)
+        self.say("How fast does a diver spin? Start with the fall from 10 meters.", wait=0)
+        self.play(Write(lines[0]), run_time=1.8)
+        self.wait(1.2)
+        self.say("Three and a half turns in that time: about 3 turns per second while tucked.", wait=0)
+        self.play(Write(lines[1]), run_time=1.8)
+        self.wait(1.2)
+        self.say("So the flight needs more than 6 frames per second, and about 12 to follow it.", wait=0)
+        self.play(Write(lines[2]), run_time=1.8)
+        self.wait(1.4)
+        typical = txt("Common video-LLM settings sample 1 to 2 frames per second.", 30, C_WASTE)
+        typical.next_to(lines, DOWN, buff=0.45)
+        self.play(FadeIn(typical, shift=0.1 * UP))
+        self.say("For fast motion, then, a higher frame rate really does help.", wait=2.6)
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
+# S4: information is uneven in time
+# --------------------------------------------------------------------------
+class S4_Uneven(Explainer):
+    def construct(self):
+        ax = Axes(x_range=[0, 6, 1], y_range=[0, 14, 2], x_length=11.4, y_length=3.0, tips=False,
+                  axis_config={"color": GREY_B, "include_numbers": True, "font_size": 22,
+                               "stroke_width": 2})
+        ax.move_to([0.35, -0.1, 0])
+        xl = txt("time (s)", 22, C_DIM).next_to(ax.x_axis, DOWN, buff=0.38).align_to(ax.x_axis, RIGHT)
+        yl = txt("frames per second needed", 22, C_INFO).rotate(PI / 2).next_to(ax.y_axis, LEFT, buff=0.45)
+        ts = [0.25 + 0.5 * k for k in range(12)]
+        strip = VGroup(*[D.snapshot(t, 0.86).move_to([ax.c2p(t, 0)[0], 2.8, 0]) for t in ts])
+        bands, labels = VGroup(), VGroup()
+        for name, a, b in PHASES:
+            x0, x1 = ax.c2p(a, 0)[0], ax.c2p(b, 0)[0]
+            col = C_INFO if name == "flight" else C_DIM
+            r = Rectangle(width=x1 - x0, height=ax.y_length, stroke_width=0)
+            r.set_fill(C_INFO if name == "flight" else BLACK, 0.12 if name == "flight" else 0.0)
+            r.move_to([(x0 + x1) / 2, ax.c2p(0, 7)[1], 0])
+            bands.add(r)
+            if b < D.CLIP_LEN:
+                bands.add(DashedLine([x1, ax.c2p(0, 0)[1], 0], [x1, ax.c2p(0, 14)[1], 0],
+                                     color=C_FAINT, stroke_width=1.5))
+            labels.add(txt(name, 22, col).move_to([(x0 + x1) / 2, 1.95, 0]))
+
+        self.say("But a clip is not all flight.", wait=0)
+        self.play(LaggedStart(*[FadeIn(s) for s in strip], lag_ratio=0.08), run_time=1.6)
+        self.play(FadeIn(labels), FadeIn(bands), run_time=0.8)
+        self.wait(1.0)
+        self.say("How many frames per second does each moment need? Enough that nothing\n"
+                 "moves more than about a quarter turn between frames.", wait=0)
+        self.play(Create(ax), FadeIn(xl), FadeIn(yl), run_time=1.4)
+        curve = ax.plot(D.needed_fps_smooth, x_range=[0, 6, 0.01], color=C_INFO, stroke_width=4)
+        self.play(Create(curve), run_time=3.0)
+        self.wait(1.6)
+        self.say("Still moments need almost nothing. The spinning flight needs about twelve.", wait=2.2)
+
+        top = 12
+        line12 = DashedLine(ax.c2p(0, top), ax.c2p(6, top), color=C_FPS, stroke_width=3)
+        lab12 = txt("uniform 12 fps", 22, C_FPS).next_to(line12, UP, buff=0.08).align_to(line12, RIGHT)
+        capped = ax.plot(lambda x: min(D.needed_fps_smooth(x), top), x_range=[0, 6, 0.01])
+        flat = ax.plot(lambda x: top, x_range=[0, 6, 0.01])
+        waste = ax.get_area(flat, x_range=(0, 6), bounded_graph=capped, color=C_WASTE, opacity=0.35)
+        useful = ax.get_area(curve, x_range=(0, 6), color=C_INFO, opacity=0.35)
+        n_need = D.frames_needed()
+        tally = VGroup(
+            txt(f"paid for:  6 s × 12 = {6 * top} frames", 24, C_FPS),
+            txt(f"needed:  ≈ {n_need:.0f} frames  (the green area)", 24, C_INFO),
+        ).arrange(RIGHT, buff=0.8)
+        tally.move_to([-0.6, -2.6, 0])
+        self.say("Sample everything at the flight's rate, and most of what you pay for is wasted.", wait=0)
+        self.play(Create(line12), FadeIn(lab12), run_time=1.0)
+        self.play(FadeIn(waste), FadeIn(useful), run_time=1.2)
+        self.play(FadeIn(tally, shift=0.1 * UP))
+        self.wait(2.8)
+
+        line2 = DashedLine(ax.c2p(0, 2), ax.c2p(6, 2), color=C_MISS, stroke_width=3)
+        lab2 = txt("uniform 2 fps", 22, C_MISS).next_to(line2, UP, buff=0.08).align_to(line2, RIGHT)
+        raised = ax.plot(lambda x: max(D.needed_fps_smooth(x), 2), x_range=[0, 6, 0.01])
+        floor2 = ax.plot(lambda x: 2, x_range=[0, 6, 0.01])
+        missed = ax.get_area(raised, x_range=(0, 6), bounded_graph=floor2, color=C_MISS, opacity=0.45)
+        miss_lab = txt("aliased", 26, C_MISS).move_to(ax.c2p(2.95, 7.0))
+        self.say("Sample slowly instead, and the take-off and flight are aliased.", wait=0)
+        self.play(FadeOut(waste), FadeOut(useful), FadeOut(tally), FadeOut(line12), FadeOut(lab12),
+                  Create(line2), FadeIn(lab2), run_time=1.0)
+        self.play(FadeIn(missed), FadeIn(miss_lab), run_time=1.0)
+        self.wait(2.2)
+        self.say("Any constant frame rate is wrong somewhere:\ntoo slow for fast moments, or too fast for still ones.",
+                 wait=3.0, t2c={"too slow": C_MISS, "too fast": C_FPS})
+        self.broadcast(ax, curve, strip, labels, bands, xl, yl, line2, lab2, missed, miss_lab)
+
+    def broadcast(self, ax, *old):
+        self.say("Now stretch the clip into a full broadcast.", wait=0)
+        self.play(*[FadeOut(m) for m in old], FadeOut(ax), run_time=0.8)
+        ax2 = Axes(x_range=[0, 60, 10], y_range=[0, 14, 7], x_length=11.4, y_length=2.6, tips=False,
+                   axis_config={"color": GREY_B, "include_numbers": True, "font_size": 22, "stroke_width": 2})
+        ax2.move_to([0.35, 0.55, 0])
+        xl2 = txt("time (minutes)", 22, C_DIM).next_to(ax2.x_axis, DOWN, buff=0.38).align_to(ax2.x_axis, RIGHT)
+        rng = np.random.default_rng(3)
+        centers = np.cumsum(rng.uniform(1.6, 3.4, 30))
+        centers = centers[centers < 59]
+
+        def need(x):
+            return 0.6 + 12.0 * np.exp(-0.5 * ((x - centers) / 0.07) ** 2).sum()
+
+        curve2 = ax2.plot(need, x_range=[0, 60, 0.01], color=C_INFO, stroke_width=2.5)
+        line = DashedLine(ax2.c2p(0, 12), ax2.c2p(60, 12), color=C_FPS, stroke_width=3)
+        flat = ax2.plot(lambda x: 12, x_range=[0, 60, 0.05])
+        capped = ax2.plot(lambda x: min(need(x), 12), x_range=[0, 60, 0.01])
+        waste = ax2.get_area(flat, x_range=(0, 60), bounded_graph=capped, color=C_WASTE, opacity=0.35)
+        note = txt("one spike per dive  (widths not to scale)", 20, C_DIM).next_to(ax2, UP, buff=0.1).align_to(ax2, LEFT)
+        self.play(Create(ax2), FadeIn(xl2), run_time=1.0)
+        self.play(Create(curve2), FadeIn(note), run_time=2.0)
+        self.play(Create(line), FadeIn(waste), run_time=1.2)
+        ratio = MathTex(r"\frac{\text{frames paid for}}{\text{frames needed}}", r"\approx",
+                        r"\frac{\text{peak rate}}{\text{average need}}", font_size=46)
+        ratio[2].set_color(C_FPS)
+        ratio.move_to([0, -2.05, 0])
+        self.play(Write(ratio), run_time=1.6)
+        self.say("The waste is the peak rate divided by the average need.\nThe rarer the action, the bigger the waste.",
+                 wait=3.0)
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
+# S5: the bill
+# --------------------------------------------------------------------------
+class S5_Cost(Explainer):
+    PW, PH = 6.65, 2.55
+
+    def panel(self, center, heading):
+        box = RoundedRectangle(width=self.PW, height=self.PH, corner_radius=0.15, color=GREY_C,
+                               stroke_width=2).move_to(center)
+        head = txt(heading, 28, C_FPS).next_to(box.get_corner(UL), DR, buff=0.2)
+        return box, head
+
+    def construct(self):
+        title = txt("What maximizing the frame rate costs", 40).to_edge(UP, buff=0.4)
+        centers = [np.array([-3.45, 1.3, 0]), np.array([3.45, 1.3, 0]),
+                   np.array([-3.45, -1.45, 0]), np.array([3.45, -1.45, 0])]
+        self.say("A higher frame rate also comes with a bill.", wait=0, anims=[FadeIn(title)])
+        self.wait(0.8)
+
+        # 1 compute: every frame goes through decoding and the vision encoder
+        box, head = self.panel(centers[0], "1 · Compute")
+        c = centers[0]
+        stages = VGroup(*[VGroup(RoundedRectangle(width=1.5, height=0.62, corner_radius=0.1, color=GREY_B,
+                                                  stroke_width=2), txt(name, 20))
+                          for name in ("decode", "vision\nencoder", "language\nmodel")])
+        for st in stages:
+            st[1].move_to(st[0])
+        stages.arrange(RIGHT, buff=0.55).move_to(c + 0.1 * DOWN)
+        arrows = VGroup(*[Arrow(stages[i].get_right(), stages[i + 1].get_left(), buff=0.06,
+                                stroke_width=3, max_tip_length_to_length_ratio=0.3, color=GREY_B)
+                          for i in range(2)])
+        cost1 = MathTex(r"\text{cost} \propto f", font_size=36).move_to(c + 0.85 * DOWN)
+        cost1[0][-1].set_color(C_FPS)
+        y_stream = stages.get_top()[1] + 0.25
+        stream = VGroup(*[Square(0.16, stroke_width=0).set_fill(C_TOK, 0.9) for _ in range(8)])
+        for i, sq in enumerate(stream):
+            sq.move_to([stages[0].get_left()[0] + 0.12 + 0.18 * i, y_stream, 0])
+        self.play(Create(box), FadeIn(head), FadeIn(stages), GrowArrow(arrows[0]), GrowArrow(arrows[1]))
+        self.say("Every frame is decoded and run through the vision encoder,\neven if it gets merged away later.",
+                 wait=0)
+        self.play(FadeIn(stream), run_time=0.4)
+        self.play(LaggedStart(*[sq.animate.move_to([stages[2].get_center()[0], y_stream, 0]).set_opacity(0)
+                                for sq in stream], lag_ratio=0.15), run_time=2.4)
+        self.play(Write(cost1))
+        self.wait(1.4)
+
+        # 2 attention: N tokens make N^2 pairs
+        box2, head2 = self.panel(centers[1], "2 · Attention")
+        c2 = centers[1] + 0.2 * DOWN
+        cell = 0.2
+
+        def grid(n):
+            g = VGroup(*[Square(cell, stroke_width=1, stroke_color=BLACK).set_fill(C_TOK, 0.75)
+                         for _ in range(n * n)])
+            g.arrange_in_grid(rows=n, cols=n, buff=0)
+            return g
+
+        g4 = grid(4).move_to(c2 + 1.6 * LEFT)
+        g8 = grid(8).move_to(c2 + 1.6 * LEFT)
+        lab4 = MathTex(r"N", font_size=30).next_to(g4, DOWN, buff=0.1)
+        cost2 = MathTex(r"\text{cost} \propto N^2", font_size=36).move_to(c2 + 1.45 * RIGHT + 0.25 * UP)
+        cost2_b = txt("2× frames → 4× work", 24, C_DIM).next_to(cost2, DOWN, buff=0.25)
+        self.play(Create(box2), FadeIn(head2), FadeIn(g4), FadeIn(lab4))
+        self.say("Attention compares every token with every other token.", wait=0)
+        self.play(Write(cost2))
+        self.play(ReplacementTransform(g4, g8), lab4.animate.next_to(g8, DOWN, buff=0.1).set_opacity(0),
+                  run_time=1.4)
+        self.play(FadeIn(cost2_b))
+        self.wait(1.4)
+
+        # 3 length: beyond training lengths, accuracy can drop
+        box3, head3 = self.panel(centers[2], "3 · Length")
+        c3 = centers[2]
+        mini = Axes(x_range=[0, 10, 1], y_range=[0, 1, 1], x_length=3.1, y_length=1.4, tips=False,
+                    axis_config={"color": GREY_B, "stroke_width": 2, "include_ticks": False})
+        mini.move_to(c3 + 1.3 * LEFT + 0.25 * DOWN)
+        mlx = txt("frames", 20, C_DIM).next_to(mini.x_axis, DOWN, buff=0.1)
+        mly = txt("accuracy", 20, C_DIM).rotate(PI / 2).next_to(mini.y_axis, LEFT, buff=0.12)
+        acc = mini.plot(lambda x: 0.85 * (1 - np.exp(-x / 1.6)) - 0.05 * max(0, x - 5.5) ** 1.4,
+                        x_range=[0.05, 10, 0.02], color=C_INFO, stroke_width=3)
+        x0, x1 = mini.c2p(0, 0)[0], mini.c2p(5.5, 0)[0]
+        trained = Rectangle(width=x1 - x0, height=1.4, stroke_width=0).set_fill(C_INFO, 0.1)
+        trained.move_to([(x0 + x1) / 2, mini.c2p(0, 0.5)[1], 0])
+        tlab = txt("lengths seen\nin training", 18, C_INFO).move_to(trained.get_top() + 0.05 * DOWN, aligned_edge=UP)
+        note3 = txt("Beyond the lengths\nseen in training,\nmore frames can hurt.", 21, C_DIM)
+        note3.move_to(c3 + 1.85 * RIGHT + 0.15 * DOWN)
+        self.play(Create(box3), FadeIn(head3), Create(mini), FadeIn(mlx), FadeIn(mly), FadeIn(trained), FadeIn(tlab))
+        self.say("Sequences longer than anything seen in training can make a model worse, not better.", wait=0)
+        self.play(Create(acc), run_time=1.6)
+        self.play(FadeIn(note3))
+        self.wait(1.4)
+
+        # 4 redundancy: neighboring frames repeat each other
+        box4, head4 = self.panel(centers[3], "4 · Redundancy")
+        c4 = centers[3]
+        same = [D.snapshot(0.2 + 0.15 * i, 0.82) for i in range(5)]
+        eqs = [MathTex("=", font_size=34, color=C_DIM) for _ in range(4)]
+        seq = VGroup(same[0])
+        for e, f in zip(eqs, same[1:]):
+            seq.add(e, f)
+        seq.arrange(RIGHT, buff=0.1).move_to(c4 + 0.2 * UP)
+        note4 = txt("Most extra frames repeat\nwhat the model has already seen.", 21, C_DIM)
+        note4.next_to(seq, DOWN, buff=0.3)
+        self.play(Create(box4), FadeIn(head4), LaggedStart(*[FadeIn(m) for m in seq], lag_ratio=0.12),
+                  run_time=1.4)
+        self.say("And most of the extra frames add length, not information.", wait=0)
+        self.play(FadeIn(note4))
+        self.wait(1.8)
+        self.say("Maximizing FPS means paying the fastest moment's price for every second.", wait=3.2)
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
+# S6: the question decides what matters
+# --------------------------------------------------------------------------
+class S6_Question(Explainer):
+    def construct(self):
+        title = txt("The question decides what matters", 40).to_edge(UP, buff=0.4)
+        qs = [
+            ("Is this a diving\ncompetition?", lambda t: 0.5, "any single frame will do"),
+            ("How many\nsomersaults?", lambda t: float(window(t, D.T_TAKEOFF, D.T_ENTRY)), "only the flight"),
+            ("How big was\nthe splash?", lambda t: float(window(t, D.T_ENTRY - 0.03, 4.3)), "only the entry"),
+        ]
+        ys = [1.85, 0.0, -1.85]
+        self.say("What a model should look at also depends on what it is asked.", wait=0, anims=[FadeIn(title)])
+        rows = []
+        for (q, rel, note), y in zip(qs, ys):
+            qt = txt(q, 28).move_to([-4.6, y, 0])
+            ax = Axes(x_range=[0, 6, 1], y_range=[0, 1.1, 1], x_length=7.6, y_length=1.05, tips=False,
+                      axis_config={"color": GREY_C, "stroke_width": 2, "include_ticks": False})
+            ax.move_to([2.75, y - 0.1, 0])
+            g = ax.plot(rel, x_range=[0, 6, 0.01], color=C_INFO, stroke_width=3)
+            area = ax.get_area(g, x_range=(0, 6), color=C_INFO, opacity=0.3)
+            nt = txt(note, 22, C_DIM).next_to(ax, UP, buff=0.05).align_to(ax, RIGHT)
+            rows.append(VGroup(qt, ax, g, area, nt))
+        tl = txt("time →", 20, C_DIM).next_to(rows[-1][1], DOWN, buff=0.12).align_to(rows[-1][1], RIGHT)
+        for r in rows:
+            self.play(FadeIn(r[0]), Create(r[1]), run_time=0.7)
+            self.play(Create(r[2]), FadeIn(r[3]), FadeIn(r[4]), run_time=1.0)
+            self.wait(1.1)
+        self.play(FadeIn(tl))
+        self.say("Same video, three questions, three different sets of useful frames.", wait=2.4)
+        self.play(*[FadeOut(r) for r in rows], FadeOut(tl), run_time=0.7)
+
+        # importance = change x relevance
+        def mini(y_max):
+            return Axes(x_range=[0, 6, 1], y_range=[0, y_max, y_max], x_length=3.4, y_length=1.5, tips=False,
+                        axis_config={"color": GREY_C, "stroke_width": 2, "include_ticks": False})
+
+        a1, a2, a3 = mini(14), mini(1.1), mini(14)
+        VGroup(a1, a2, a3).arrange(RIGHT, buff=1.0).move_to([0, 0.35, 0])
+        g1 = a1.plot(D.needed_fps_smooth, x_range=[0, 6, 0.01], color=C_INFO, stroke_width=3)
+        g2 = a2.plot(lambda t: float(window(t, D.T_TAKEOFF, D.T_ENTRY)), x_range=[0, 6, 0.01],
+                     color=C_FPS, stroke_width=3)
+        g3 = a3.plot(lambda t: float(importance(t, 0.0)[0]), x_range=[0, 6, 0.01], color=GREEN_B, stroke_width=3)
+        times = MathTex(r"\times", font_size=56).move_to((a1.get_right() + a2.get_left()) / 2)
+        equals = MathTex("=", font_size=56).move_to((a2.get_right() + a3.get_left()) / 2)
+        l1 = txt("how fast the\npicture changes", 22, C_INFO).next_to(a1, DOWN, buff=0.25)
+        l2 = txt("relevance to\nthe question", 22, C_FPS).next_to(a2, DOWN, buff=0.25)
+        l3 = txt("importance", 24, GREEN_B).next_to(a3, DOWN, buff=0.25)
+        self.say("Put the two together: importance is how fast the picture changes,\n"
+                 "times how relevant that moment is to the question.", wait=0)
+        self.play(Create(a1), Create(g1), FadeIn(l1), run_time=1.2)
+        self.play(FadeIn(times), Create(a2), Create(g2), FadeIn(l2), run_time=1.2)
+        self.play(FadeIn(equals), Create(a3), Create(g3), FadeIn(l3), run_time=1.2)
+        self.wait(1.6)
+        self.say("Uniform sampling ignores both. It spends the same on every second,\n"
+                 "whatever the video and whatever the question.", wait=3.0)
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
+# S7: adaptive sampling with the inverse CDF
+# --------------------------------------------------------------------------
+class S7_Adaptive(Explainer):
+    def construct(self):
+        title = txt("Adaptive sampling", 40, C_FPS).to_edge(UP, buff=0.4)
+        ax_F = Axes(x_range=[0, 6, 1], y_range=[0, 1, 0.5], x_length=11.0, y_length=2.3, tips=False,
+                    axis_config={"color": GREY_B, "stroke_width": 2, "include_numbers": True, "font_size": 20})
+        ax_F.move_to([0.4, 1.15, 0])
+        ax_q = Axes(x_range=[0, 6, 1], y_range=[0, 14, 14], x_length=11.0, y_length=1.3, tips=False,
+                    axis_config={"color": GREY_B, "stroke_width": 2, "include_ticks": False})
+        ax_q.move_to([0.4, -1.75, 0])
+        ax_q.x_axis.add_numbers(font_size=20)
+        lq = txt("importance", 22, GREEN_B).rotate(PI / 2).next_to(ax_q.y_axis, LEFT, buff=0.25)
+        lF = txt("running total", 22, C_FPS).rotate(PI / 2).next_to(ax_F.y_axis, LEFT, buff=0.5)
+
+        def q_of(t):
+            return float(np.interp(t, GRID, Q_IMP))
+
+        def F_of(t):
+            return float(np.interp(t, GRID, F_IMP))
+
+        gq = ax_q.plot(q_of, x_range=[0, 6, 0.005], color=GREEN_B, stroke_width=3)
+        aq = ax_q.get_area(gq, x_range=(0, 6), color=GREEN_B, opacity=0.25)
+        self.play(FadeIn(title))
+        self.say("Start from importance: how much each moment matters for the question.", wait=0)
+        self.play(Create(ax_q), FadeIn(lq), Create(gq), FadeIn(aq), run_time=1.6)
+        self.wait(1.2)
+
+        s = ValueTracker(0.001)
+        sweep = always_redraw(lambda: ax_q.get_area(gq, x_range=(0, max(s.get_value(), 0.002)),
+                                                    color=C_FPS, opacity=0.45))
+        cdf = always_redraw(lambda: ax_F.plot(F_of, x_range=[0, max(s.get_value(), 0.002), 0.005],
+                                              color=C_FPS, stroke_width=4))
+        self.say("Add it up over time. The running total climbs fastest\nwhere importance is high.", wait=0)
+        self.play(Create(ax_F), FadeIn(lF), run_time=1.0)
+        self.add(sweep, cdf)
+        self.play(s.animate.set_value(6.0), run_time=4.0, rate_func=linear)
+        sweep.clear_updaters()
+        cdf.clear_updaters()
+        self.wait(0.8)
+
+        levels = (np.arange(N_SAMPLES) + 0.5) / N_SAMPLES
+        hlines = VGroup(*[DashedLine(ax_F.c2p(0, y), ax_F.c2p(t, y), color=C_FPS, stroke_width=1.5,
+                                     dash_length=0.06) for y, t in zip(levels, ADAPTIVE)])
+        vlines = VGroup(*[DashedLine(ax_F.c2p(t, y), ax_q.c2p(t, 0), color=C_FPS, stroke_width=1.5,
+                                     dash_length=0.06) for y, t in zip(levels, ADAPTIVE)])
+        ticks = ticks_at(lambda t: ax_q.c2p(t, 0), ADAPTIVE, h=0.16, width=5)
+        self.say(f"Split the total into {N_SAMPLES} equal shares, and place one frame at each share.", wait=0)
+        self.play(LaggedStart(*[Create(h) for h in hlines], lag_ratio=0.08), run_time=1.8)
+        self.play(LaggedStart(*[Create(v) for v in vlines], lag_ratio=0.08),
+                  LaggedStart(*[GrowFromCenter(k) for k in ticks], lag_ratio=0.08), run_time=2.0)
+        self.wait(1.0)
+        n_air = len(in_flight(ADAPTIVE))
+        brace = BraceBetweenPoints(ax_q.c2p(D.T_ENTRY, 0), ax_q.c2p(D.T_TAKEOFF, 0), direction=DOWN, color=C_FPS)
+        blab = txt(f"{n_air} frames in the air", 22, C_FPS).next_to(brace, DOWN, buff=0.06)
+        self.say("Where the total climbs fast, the frames bunch up.", wait=0)
+        self.play(GrowFromCenter(brace), FadeIn(blab))
+        self.wait(2.2)
+        self.play(*[FadeOut(m) for m in (ax_F, lF, cdf, hlines, vlines, ax_q, lq, gq, aq, sweep, ticks,
+                                         brace, blab)], run_time=0.8)
+        self.compare()
+
+    def compare(self):
+        rows = []
+        for label, ts, y, col in (("uniform", UNIFORM, 2.45, C_TIME), ("adaptive", ADAPTIVE, 0.2, C_FPS)):
+            line = NumberLine(x_range=[0, 6, 1], length=10.4, include_numbers=False, color=GREY_B)
+            line.move_to([0.75, y, 0])
+            lab = txt(label, 28, col).next_to(line, LEFT, buff=0.35)
+            band = flight_band(line, y_off=0.3, label=False)
+            tk = ticks_at(line.n2p, ts, color=col, h=0.2, width=4)
+            air = in_flight(ts)
+            w = 1.25 if len(air) < 8 else 0.74
+            strip = row_of([D.snapshot(t, w, zoom=1.9) for t in air], 0.06 if len(air) > 8 else 0.15, y - 0.95)
+            count = txt(f"{len(air)} of {N_SAMPLES} frames in the air", 22, col)
+            count.next_to(line, UP, buff=0.32).align_to(line, RIGHT)
+            rows.append((line, lab, band, tk, strip, count))
+        self.say(f"Same budget: {N_SAMPLES} frames each.", wait=0)
+        for line, lab, band, tk, strip, count in rows:
+            self.play(Create(line), FadeIn(lab), FadeIn(band), LaggedStart(*[GrowFromCenter(k) for k in tk],
+                                                                         lag_ratio=0.05), run_time=1.2)
+        n_u = len(in_flight(UNIFORM))
+        n_a = len(in_flight(ADAPTIVE))
+        self.say(f"Uniform puts {n_u} of them in the air.", wait=0)
+        self.play(FadeIn(rows[0][5]), LaggedStart(*[FadeIn(s, shift=0.1 * UP) for s in rows[0][4]], lag_ratio=0.15),
+                  run_time=1.4)
+        self.wait(1.4)
+        self.say(f"Adaptive puts {n_a} there: enough to follow every turn.", wait=0)
+        self.play(FadeIn(rows[1][5]), LaggedStart(*[FadeIn(s, shift=0.1 * UP) for s in rows[1][4]], lag_ratio=0.08),
+                  run_time=2.0)
+        self.wait(2.0)
+        self.say("Where does importance come from? A cheap pre-scan: frame differences\n"
+                 "at low resolution, scene cuts, similarity to the question.", wait=3.4)
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
+# S8: guardrails
+# --------------------------------------------------------------------------
+class S8_Guardrails(Explainer):
+    def construct(self):
+        title = txt("Four guardrails", 40).to_edge(UP, buff=0.4)
+        names = ["Keep a floor", "Take clips,\nnot lone frames", "Stamp the time", "Score cheaply,\nand for time"]
+        items = VGroup(*[VGroup(txt(f"{i + 1}", 30, C_FPS), txt(n, 28)).arrange(RIGHT, buff=0.3, aligned_edge=UP)
+                         for i, n in enumerate(names)])
+        items.arrange(DOWN, aligned_edge=LEFT, buff=0.5).to_edge(LEFT, buff=0.6).shift(0.25 * UP)
+        divider = Line([-2.6, 2.7, 0], [-2.6, -2.9, 0], color=C_FAINT, stroke_width=2)
+        self.say("Adaptive sampling can fail in its own ways. Four guardrails help.", wait=0,
+                 anims=[FadeIn(title), FadeIn(items), Create(divider)], run_time=1.0)
+        items.set_opacity(0.35)
+        self.wait(1.0)
+        center = np.array([2.35, 0.2, 0])
+        for i, fn in enumerate((self.floor, self.clips, self.stamps, self.scorer)):
+            self.play(items[i].animate.set_opacity(1.0), run_time=0.4)
+            group = fn(center)
+            self.play(FadeOut(group), items[i].animate.set_opacity(0.35), run_time=0.6)
+        self.play(items.animate.set_opacity(1.0))
+        self.wait(1.6)
+        self.clear_all()
+
+    def floor(self, c):
+        lam = 0.3
+        ax = Axes(x_range=[0, 6, 1], y_range=[0, 14, 14], x_length=8.2, y_length=1.6, tips=False,
+                  axis_config={"color": GREY_C, "stroke_width": 2, "include_ticks": False})
+        ax.move_to(c + 1.2 * UP)
+        mixed = (1 - lam) * Q_IMP / np.trapezoid(Q_IMP, GRID) + lam / D.CLIP_LEN
+        scale = Q_IMP.max() / mixed.max()
+        g0 = ax.plot(lambda t: float(np.interp(t, GRID, Q_IMP)), x_range=[0, 6, 0.005], color=GREEN_B, stroke_width=3)
+        g1 = ax.plot(lambda t: float(np.interp(t, GRID, mixed)) * scale, x_range=[0, 6, 0.005],
+                     color=C_FPS, stroke_width=3)
+        ts = inverse_cdf_samples(cdf_of(mixed), N_SAMPLES)
+        line = NumberLine(x_range=[0, 6, 1], length=8.2, color=GREY_B).move_to(c + 0.85 * DOWN)
+        tk0 = ticks_at(line.n2p, ADAPTIVE, color=GREEN_B)
+        tk1 = ticks_at(line.n2p, ts, color=C_FPS)
+        formula = MathTex(r"q'(t) = (1-\lambda)\,q(t) + \lambda \cdot \text{uniform}", font_size=36)
+        formula.move_to(c + 1.95 * DOWN)
+        self.say("Pure importance can go blind: whole-video questions and surprises\nneed some frames everywhere.", wait=0)
+        self.play(Create(ax), Create(g0), Create(line), LaggedStart(*[GrowFromCenter(k) for k in tk0], lag_ratio=0.05),
+                  run_time=1.4)
+        self.wait(1.0)
+        self.say("So mix in a little uniform sampling: a floor under the importance curve.", wait=0)
+        self.play(ReplacementTransform(g0, g1), Transform(tk0, tk1), Write(formula), run_time=1.8)
+        self.wait(2.4)
+        return VGroup(ax, g1, line, tk0, formula)
+
+    def clips(self, c):
+        def frame_box(theta, w=1.5):
+            box = Rectangle(width=w, height=w * 0.8, stroke_width=2, color=WHITE).set_fill(D.SKY, 1)
+            d = D.diver_pose(TUCK, theta, ORIGIN, 1.45)
+            return VGroup(box, d)
+
+        lone = frame_box(1.0).move_to(c + 2.6 * LEFT + 0.5 * UP)
+        q = txt("which way?", 26, C_MISS).next_to(lone, DOWN, buff=0.3)
+        burst = VGroup(*[frame_box(1.0 + k * 0.45) for k in range(3)]).arrange(RIGHT, buff=0.12)
+        burst.move_to(c + 1.75 * RIGHT + 0.5 * UP)
+        arrow = CurvedArrow(burst[0].get_top() + 0.15 * UP, burst[2].get_top() + 0.15 * UP, angle=-0.6,
+                            color=C_INFO, stroke_width=3)
+        ok = txt("backward ✓", 26, C_INFO).next_to(burst, DOWN, buff=0.3)
+        self.say("A lone frame shows a pose. Motion lives between neighboring frames.", wait=0)
+        self.play(FadeIn(lone), FadeIn(q))
+        self.wait(1.2)
+        self.say("So spend frames in short bursts: clips, not isolated frames.", wait=0)
+        self.play(LaggedStart(*[FadeIn(b) for b in burst], lag_ratio=0.3), run_time=1.2)
+        self.play(Create(arrow), FadeIn(ok))
+        self.wait(2.2)
+        return VGroup(lone, q, burst, arrow, ok)
+
+    def stamps(self, c):
+        def strip(times, y, verdict, col):
+            frames = VGroup(*[VGroup(Rectangle(width=1.35, height=1.08, stroke_width=2).set_fill(D.SKY, 1),
+                                     D.diver_pose(TUCK, 0.8 + k * np.pi / 2, ORIGIN, 1.3)) for k in range(3)])
+            frames.arrange(RIGHT, buff=0.15).move_to(c + np.array([-1.3, y, 0]))
+            labs = VGroup(*[txt(tm, 22, C_TIME).next_to(f, DOWN, buff=0.1) for tm, f in zip(times, frames)])
+            v = txt(verdict, 26, col).next_to(frames, RIGHT, buff=0.5)
+            return VGroup(frames, labs, v)
+
+        a = strip(["2.50 s", "2.58 s", "2.67 s"], 1.25, "≈ 3 turns per second", C_INFO)
+        b = strip(["2.5 s", "3.5 s", "4.5 s"], -1.15, "≈ ¼ turn per second", C_MISS)
+        same = txt("same three frames", 22, C_DIM).move_to(c + np.array([-1.3, 0.05, 0]))
+        self.say("With uneven gaps, the frames alone don't reveal speed.", wait=0)
+        self.play(FadeIn(a[0]), FadeIn(b[0]), FadeIn(same))
+        self.wait(1.0)
+        self.say("Give every frame its timestamp, so the model knows how much time passed.", wait=0)
+        self.play(FadeIn(a[1]), FadeIn(b[1]), run_time=0.8)
+        self.play(FadeIn(a[2]), FadeIn(b[2]), run_time=0.8)
+        self.wait(2.4)
+        return VGroup(a, b, same)
+
+    def scorer(self, c):
+        question = txt("What happens after the second somersault?", 28, t2c={"somersault": C_FPS})
+        question.move_to(c + 2.0 * UP)
+        line = NumberLine(x_range=[0, 6, 1], length=8.2, color=GREY_B).move_to(c + 0.2 * UP)
+        t_two = D.T_TAKEOFF + float(np.interp(2 * 2 * np.pi, D._THETA_FLIGHT, D._TAU))
+        kw = Rectangle(width=line.n2p(D.T_ENTRY)[0] - line.n2p(D.T_TAKEOFF)[0], height=0.16, stroke_width=0)
+        kw.set_fill(C_FPS, 0.6).move_to((line.n2p(D.T_TAKEOFF) + line.n2p(D.T_ENTRY)) / 2 + 0.45 * UP)
+        kw_lab = txt("keyword match: the whole flight", 22, C_FPS).next_to(kw, UP, buff=0.08)
+        need = Rectangle(width=line.n2p(D.T_ENTRY)[0] - line.n2p(t_two)[0], height=0.16, stroke_width=0)
+        need.set_fill(C_INFO, 0.8).move_to((line.n2p(t_two) + line.n2p(D.T_ENTRY)) / 2 + 0.45 * DOWN)
+        need_lab = txt("what the question needs", 22, C_INFO).next_to(need, DOWN, buff=0.08)
+        scan = VGroup(*[D.pixel_frame(t, 0.62, 5, 3, border_width=1) for t in np.linspace(0.3, 5.7, 10)])
+        scan.arrange(RIGHT, buff=0.06).move_to(c + 1.95 * DOWN)
+        scan_lab = txt("cheap low-resolution pre-scan", 22, C_DIM).next_to(scan, UP, buff=0.1)
+        self.say("A scorer that matches keywords sees 'somersault' all over the flight.", wait=0)
+        self.play(FadeIn(question), Create(line), run_time=1.0)
+        self.play(FadeIn(kw), FadeIn(kw_lab))
+        self.wait(1.0)
+        self.say("It can't read 'after', 'before' or 'how many'. Scoring must understand time.", wait=0)
+        self.play(FadeIn(need), FadeIn(need_lab))
+        self.wait(1.6)
+        self.say("And it must cost far less than what it saves: score from cheap, low-resolution views.", wait=0)
+        self.play(LaggedStart(*[FadeIn(s) for s in scan], lag_ratio=0.08), FadeIn(scan_lab), run_time=1.2)
+        self.wait(2.4)
+        return VGroup(question, line, kw, kw_lab, need, need_lab, scan, scan_lab)
+
+
+# --------------------------------------------------------------------------
+# S9: recap
+# --------------------------------------------------------------------------
+class S9_Recap(Explainer):
+    def construct(self):
+        points = [
+            ("A higher frame rate helps only where the video changes fast.", C_FPS),
+            ("Any constant rate is wrong somewhere: it misses fast moments\nor pays for still ones.", C_WASTE),
+            ("Adaptive sampling spends the budget where the video,\nand the question, need it.", C_INFO),
+        ]
+        rows = VGroup()
+        for s, col in points:
+            dot = Dot(radius=0.09, color=col)
+            t = txt(s, 32)
+            rows.add(VGroup(dot, t).arrange(RIGHT, buff=0.35, aligned_edge=UP))
+        for r in rows:
+            r[0].shift(0.13 * DOWN)
+        rows.arrange(DOWN, aligned_edge=LEFT, buff=0.55).move_to([0, 1.1, 0])
+        for r in rows:
+            self.play(FadeIn(r, shift=0.15 * RIGHT), run_time=0.9)
+            self.wait(2.2)
+        tag = txt("Not more frames. Better-placed frames.", 46, C_FPS).move_to([0, -1.25, 0])
+        self.play(Write(tag), run_time=1.8)
+        self.wait(2.2)
+        credits = txt(
+            "Diving example: synthetic, in the style of Diving48 (Li, Li & Vasconcelos, ECCV 2018).\n"
+            "Ideas distilled from work on frame and token allocation (Apollo, Opt-Visor), high-frame-rate video LLMs\n"
+            "(F-16, MotionBench) and adaptive frame selection (AKS, BOLT, F2C, LoHi, KFS-Bench).",
+            18, C_DIM).to_edge(DOWN, buff=0.4)
+        self.play(FadeIn(credits))
+        self.wait(4.0)
+        self.play(*[FadeOut(m) for m in self.mobjects], run_time=1.2)
