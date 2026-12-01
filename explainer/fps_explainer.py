@@ -7,7 +7,10 @@ Is a higher frame rate always better? The video argues from first principles:
   S3  What a higher frame rate buys: below ~2 frames per turn, spin aliases.
   S4  Why maximising it everywhere is wasteful: information is uneven in time.
   S5  What it costs: compute, attention, sequence length and redundancy.
+  S5b Lens 1, redundancy: new information per frame shrinks; codecs know this.
+  S5c Lens 2, attention: uniform sampling can't raise the event's share; context rot.
   S6  The question decides which moments matter.
+  S6b Lens 3, the bottleneck: keep what answers the question; water-filling.
   S7  Adaptive sampling: put frames where importance is high (inverse CDF).
   S8  Guardrails: keep a floor, take clips, stamp the time, score cheaply.
   S9  Recap.
@@ -769,6 +772,302 @@ class S5_Cost(Explainer):
 
 
 # --------------------------------------------------------------------------
+# Three lenses: redundancy, attention, bottleneck
+# --------------------------------------------------------------------------
+NF_GRID = np.array([D.needed_fps_smooth(x) for x in GRID])
+R_CUM = np.concatenate([[0.0], np.cumsum(0.5 * (NF_GRID[1:] + NF_GRID[:-1]) * np.diff(GRID))])
+
+
+def novelty(n: int) -> np.ndarray:
+    """New information in each of n evenly spaced frames.
+
+    Changes arrive at rate r(t), the frames-needed curve. A frame can hold at
+    most one unit of news: 1 - exp(-changes since the previous frame, or
+    since the start of the clip for the first frame).
+    """
+    ts = (np.arange(n) + 0.5) * D.CLIP_LEN / n
+    rc = np.interp(ts, GRID, R_CUM)
+    return 1.0 - np.exp(-np.diff(np.concatenate([[0.0], rc])))
+
+
+_N_RANGE = np.arange(1, 241)
+_INFO_N = np.array([novelty(int(n)).sum() for n in _N_RANGE])
+INFO_CAP = float(R_CUM[-1])
+
+
+def info_at_fps(f: float) -> float:
+    return float(np.interp(f * D.CLIP_LEN, _N_RANGE, _INFO_N))
+
+
+class S5b_Redundancy(Explainer):
+    def construct(self):
+        title = txt("Lens 1: redundancy", 40, C_FPS).to_edge(UP, buff=0.4)
+        self.say("Why do extra frames hurt, and not just cost more?\nThree lenses: redundancy, attention and the bottleneck.",
+                 wait=0, anims=[FadeIn(title)])
+        self.wait(2.0)
+        self.differences()
+        self.saturation()
+        self.codec()
+        self.clear_all()
+
+    def diff_map(self, t0, t1, center, zoom, width, cols=24, rows=15):
+        a = D.pixel_colors(t0, cols, rows, center=center, zoom=zoom)
+        b = D.pixel_colors(t1, cols, rows, center=center, zoom=zoom)
+        d = np.clip(np.linalg.norm(b - a, axis=2) / 0.5, 0, 1)
+        height = width * 10 / 16
+        pw, ph = width / cols, height / rows
+        g = VGroup()
+        for r in range(rows):
+            for c in range(cols):
+                col = interpolate_color(D.SKY, C_FPS, float(d[r, c]))
+                sq = Rectangle(width=pw, height=ph).set_fill(col, 1).set_stroke(col, width=0.6)
+                sq.move_to([-width / 2 + (c + 0.5) * pw, -height / 2 + (r + 0.5) * ph, 0])
+                g.add(sq)
+        g.add(Rectangle(width=width, height=height, stroke_width=2, color=WHITE))
+        return g
+
+    def differences(self):
+        w, dt = 2.5, 1 / 12
+        heads = None
+        rows = []
+        for name, t0, zoom, y, note in (("standing", 0.4, 1.0, 1.3, "almost nothing new"),
+                                         ("mid-flight", 2.8, 1.6, -0.8, "a lot that is new")):
+            center = D.com_at(t0) if zoom != 1.0 else D.camera_center(t0)
+            fa = D.snapshot(t0, w, zoom=zoom, center=center)
+            fb = D.snapshot(t0 + dt, w, zoom=zoom, center=center)
+            dm = self.diff_map(t0, t0 + dt, center, zoom, w)
+            grp = VGroup(fa, fb, dm).arrange(RIGHT, buff=0.55).move_to([1.0, y, 0])
+            lab = txt(name, 28).next_to(grp, LEFT, buff=0.45)
+            nt = txt(note, 22, C_FPS).next_to(dm, DOWN, buff=0.12)
+            rows.append((lab, fa, fb, dm, nt))
+            if heads is None:
+                heads = VGroup(*[txt(s, 22, C_DIM).next_to(m, UP, buff=0.18)
+                                 for s, m in zip(("a frame", "the next frame, 1/12 s later", "what changed"),
+                                                 (fa, fb, dm))])
+        self.say("What a new frame adds is its difference from the frame before it.", wait=0)
+        self.play(FadeIn(heads), FadeIn(rows[0][0]), FadeIn(rows[0][1]), FadeIn(rows[0][2]), run_time=1.0)
+        self.play(FadeIn(rows[0][3]), FadeIn(rows[0][4]), run_time=1.0)
+        self.wait(1.2)
+        self.play(FadeIn(rows[1][0]), FadeIn(rows[1][1]), FadeIn(rows[1][2]), run_time=1.0)
+        self.play(FadeIn(rows[1][3]), FadeIn(rows[1][4]), run_time=1.0)
+        self.say("Standing still, almost nothing changes between frames. Mid-flight, a lot does.", wait=2.2)
+        self.play(*[FadeOut(m) for r in rows for m in r], FadeOut(heads), run_time=0.7)
+
+    def saturation(self):
+        ax = Axes(x_range=[0, 24, 4], y_range=[0, 80, 20], x_length=8.4, y_length=4.0, tips=False,
+                  axis_config={"color": GREY_B, "include_numbers": True, "font_size": 22, "stroke_width": 2})
+        ax.move_to([-1.8, -0.15, 0])
+        xl = txt("frames per second", 22, C_DIM).next_to(ax.x_axis, DOWN, buff=0.4).align_to(ax.x_axis, RIGHT)
+        yl = txt("frames' worth", 22, C_DIM).rotate(PI / 2).next_to(ax.y_axis, LEFT, buff=0.45)
+        f_top = 80 / D.CLIP_LEN
+        cost = ax.plot(lambda f: D.CLIP_LEN * f, x_range=[0, f_top, 0.05], color=C_FPS, stroke_width=4)
+        cost_cap = ax.plot(lambda f: min(D.CLIP_LEN * f, 80), x_range=[0.3, 24, 0.05])
+        info = ax.plot(info_at_fps, x_range=[1 / 6, 24, 0.05], color=C_INFO, stroke_width=4)
+        gap = ax.get_area(cost_cap, x_range=(0.3, 24), bounded_graph=info, color=C_WASTE, opacity=0.28)
+        cap = DashedLine(ax.c2p(0, INFO_CAP), ax.c2p(24, INFO_CAP), color=C_INFO, stroke_width=2)
+        cap_lab = txt("everything that changes in the clip", 20, C_INFO).next_to(cap, UP, buff=0.08).align_to(cap, RIGHT)
+        cost_lab = txt("frames paid for", 22, C_FPS).next_to(ax.c2p(f_top, 80), LEFT, buff=0.15)
+        info_lab = txt("information captured", 22, C_INFO).next_to(ax.c2p(18, info_at_fps(18)), DOWN, buff=0.18)
+        red_lab = txt("redundant", 26, C_WASTE).move_to(ax.c2p(17, 55))
+        eqs = VGroup(
+            VGroup(MathTex(r"\nu_k = 1 - e^{-r\,\Delta t}", font_size=40),
+                   txt("new information in frame k", 20, C_DIM)).arrange(DOWN, buff=0.12),
+            VGroup(MathTex(r"\textstyle\sum_k \nu_k \;\longrightarrow\; \int_0^T r(t)\,dt", font_size=40),
+                   txt("capped by what changes", 20, C_INFO)).arrange(DOWN, buff=0.12),
+            VGroup(MathTex(r"\text{cost} = f\,T", font_size=40),
+                   txt("grows without limit", 20, C_FPS)).arrange(DOWN, buff=0.12),
+        ).arrange(DOWN, buff=0.5).move_to([4.75, -0.1, 0])
+        i12 = info_at_fps(12)
+        d_cost = Dot(ax.c2p(12, 72), color=C_FPS, radius=0.07)
+        d_info = Dot(ax.c2p(12, i12), color=C_INFO, radius=0.07)
+        l_cost = txt("72", 22, C_FPS).next_to(d_cost, RIGHT, buff=0.1)
+        l_info = txt(f"≈ {i12:.0f}", 22, C_INFO).next_to(d_info, DOWN, buff=0.12)
+
+        self.say("Treat each frame as catching whatever changed since the last one.\n"
+                 "The closer the frames, the less each one catches.", wait=0)
+        self.play(Create(ax), FadeIn(xl), FadeIn(yl), FadeIn(eqs[0]), run_time=1.4)
+        self.wait(1.6)
+        self.play(Create(info), FadeIn(info_lab), FadeIn(eqs[1]), Create(cap), FadeIn(cap_lab), run_time=2.0)
+        self.say(f"So the information captured levels off at what actually changes:\n"
+                 f"about {INFO_CAP:.0f} frames' worth in this clip. The cost does not level off.", wait=0)
+        self.play(Create(cost), FadeIn(cost_lab), FadeIn(eqs[2]), run_time=1.6)
+        self.wait(1.6)
+        self.play(FadeIn(gap), FadeIn(red_lab), GrowFromCenter(d_cost), GrowFromCenter(d_info),
+                  FadeIn(l_cost), FadeIn(l_info), run_time=1.2)
+        self.say(f"At 12 frames per second you pay for 72 frames and get about {i12:.0f} frames' worth.\n"
+                 "The gap is redundancy: tokens paid for that carry nothing new.", wait=3.0)
+        self.play(*[FadeOut(m) for m in (ax, xl, yl, cost, info, gap, cap, cap_lab, cost_lab, info_lab, red_lab,
+                                         eqs, d_cost, d_info, l_cost, l_info)], run_time=0.7)
+
+    def codec(self):
+        n = 24
+        nu = novelty(n)
+        nu[0] = 1.0  # a codec always sends the first frame in full (a key frame)
+        bw, gap = 0.36, 0.08
+        xs = [(-n / 2 + 0.5 + i) * (bw + gap) for i in range(n)]
+
+        def bars(heights, base, color):
+            return VGroup(*[Rectangle(width=bw, height=max(h, 0.03), stroke_width=0).set_fill(color, 0.9)
+                            .move_to([x, base + max(h, 0.03) / 2, 0]) for x, h in zip(xs, heights)])
+
+        b_codec = bars(0.05 + 1.5 * nu, 0.45, BLUE_B)
+        b_tok = bars([1.2] * n, -2.1, C_TOK)
+        l_codec = txt("a video codec: bits per frame follow what changed", 24, BLUE_B)
+        l_codec.move_to([0, 2.45, 0]).align_to(b_codec, LEFT)
+        l_tok = txt("a uniform sampler: the same tokens for every frame", 24, C_TOK)
+        l_tok.move_to([0, -0.6, 0]).align_to(b_tok, LEFT)
+        key = txt("key frame", 18, C_DIM).next_to(b_codec[0], UP, buff=0.08)
+        fl_a, fl_b = xs[int(D.T_TAKEOFF * 4)], xs[int(D.T_ENTRY * 4) - 1]
+        brace = BraceBetweenPoints([fl_a - bw / 2, 0.38, 0], [fl_b + bw / 2, 0.38, 0], direction=DOWN, color=C_INFO)
+        brace_lab = txt("flight", 20, C_INFO).next_to(brace, DOWN, buff=0.05)
+        self.say("Video codecs already work this way:\na frame that barely changed costs almost no bits.", wait=0)
+        self.play(FadeIn(l_codec), LaggedStart(*[GrowFromEdge(b, DOWN) for b in b_codec], lag_ratio=0.05),
+                  FadeIn(key), run_time=1.8)
+        self.play(GrowFromCenter(brace), FadeIn(brace_lab))
+        self.wait(1.4)
+        self.say("A uniform sampler pays the same tokens for every frame, new or not.", wait=0)
+        self.play(FadeIn(l_tok), LaggedStart(*[GrowFromEdge(b, DOWN) for b in b_tok], lag_ratio=0.05), run_time=1.6)
+        self.wait(1.4)
+        self.say("Past the rate at which the picture changes,\nextra frames add tokens, not information.", wait=2.8)
+
+
+class S5c_Attention(Explainer):
+    DELTA = 1.5
+    W_ROW = 11.0
+    Y_ROW = -1.6
+    BAR_SCALE = 21.0
+
+    def share(self, k, N, delta=None):
+        e = np.exp(self.DELTA if delta is None else delta)
+        return k * e / (k * e + (N - k))
+
+    def row(self, n_left, k, n_right, delta=None):
+        e = np.exp(self.DELTA if delta is None else delta)
+        N = n_left + k + n_right
+        Z = k * e + (N - k)
+        w = self.W_ROW / N
+        toks, bars = VGroup(), VGroup()
+        for i in range(N):
+            ev = n_left <= i < n_left + k
+            col = C_INFO if ev else GREY_C
+            x = -self.W_ROW / 2 + (i + 0.5) * w
+            side = min(w * 0.8, 0.32)
+            toks.add(Square(side).set_fill(col, 0.95).set_stroke(width=0).move_to([x, self.Y_ROW, 0]))
+            hgt = max((e if ev else 1.0) / Z * self.BAR_SCALE, 0.01)
+            bars.add(Rectangle(width=w * 0.8, height=hgt).set_fill(col, 0.8).set_stroke(width=0)
+                     .move_to([x, self.Y_ROW + 0.25 + hgt / 2, 0]))
+        return VGroup(toks, bars)
+
+    def meter(self, m, center):
+        w, h = 5.0, 0.36
+        frame = Rectangle(width=w, height=h, stroke_color=WHITE, stroke_width=2)
+        green = Rectangle(width=max(w * m, 0.001), height=h, stroke_width=0).set_fill(C_INFO, 0.9)
+        green.move_to(frame.get_left() + RIGHT * green.width / 2)
+        lab = txt(f"the event's share of attention: {m:.0%}", 24, C_INFO).next_to(frame, UP, buff=0.12)
+        lab.align_to(frame, LEFT)
+        return VGroup(frame, green, lab).move_to(center)
+
+    def construct(self):
+        title = txt("Lens 2: attention", 40, C_FPS).to_edge(UP, buff=0.4)
+        mc = np.array([-3.6, 2.3, 0])
+        formula = MathTex(r"m", "=", r"\frac{k\,e^{\Delta}}{k\,e^{\Delta} + (N-k)}", font_size=44).move_to([3.6, 2.2, 0])
+        legend_f = txt("k: event tokens    N: all tokens\nΔ: how much the event stands out", 22, C_DIM)
+        legend_f.move_to([3.6, 1.2, 0])
+        query = txt("Q: how many somersaults?", 24, C_DIM).move_to([-4.3, 1.1, 0])
+        key = VGroup(Square(0.22).set_fill(C_INFO, 0.95).set_stroke(width=0), txt("event (flight)", 20, C_INFO),
+                     Square(0.22).set_fill(GREY_C, 0.95).set_stroke(width=0), txt("background", 20, GREY_C))
+        key.arrange(RIGHT, buff=0.15).move_to([0, self.Y_ROW - 0.55, 0])
+        key[2].shift(0.35 * RIGHT)
+        key[3].shift(0.35 * RIGHT)
+
+        row = self.row(9, 6, 9)
+        meter = self.meter(self.share(6, 24), mc)
+        self.say("Attention hands out a fixed amount of focus across every token in the context.", wait=0,
+                 anims=[FadeIn(title)])
+        self.play(FadeIn(query), LaggedStart(*[FadeIn(t) for t in row[0]], lag_ratio=0.03), FadeIn(key), run_time=1.4)
+        self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in row[1]], lag_ratio=0.03), run_time=1.4)
+        self.play(FadeIn(meter), Write(formula), FadeIn(legend_f), run_time=1.6)
+        self.say("The event's share depends on how many tokens it has,\nand how strongly it stands out from the rest.",
+                 wait=2.4)
+
+        row2 = self.row(18, 12, 18)
+        self.say("Double the frame rate uniformly: event and background double together.\n"
+                 "The share does not move.", wait=0)
+        self.play(Transform(row, row2), run_time=1.6)
+        self.play(Indicate(meter[2], color=C_INFO), run_time=1.0)
+        self.wait(1.8)
+
+        m3 = self.share(3, 48)
+        row3 = self.row(22, 3, 23)
+        self.say("A longer video under the same budget leaves the event fewer tokens,\nand its share collapses.", wait=0)
+        self.play(Transform(row, row3), Transform(meter, self.meter(m3, mc)), run_time=1.6)
+        self.wait(1.8)
+
+        need = MathTex(r"\Delta_{\text{needed}} = \ln\frac{m}{1-m} + \ln\frac{N-k}{k}", font_size=40)
+        need.move_to([3.6, 0.35, 0])
+        need_lab = txt("grows like log N", 22, C_FPS).next_to(need, DOWN, buff=0.12)
+        self.say("To hold its share, attention must get sharper as the context grows,\nroughly like the log of its length.",
+                 wait=0)
+        self.play(Write(need), FadeIn(need_lab), run_time=1.6)
+        self.wait(1.8)
+        fade_d = 0.7
+        self.say("Past the lengths it was trained on, a model doesn't sharpen enough.\n"
+                 "Attention flattens out: one cause of context rot.", wait=0)
+        self.play(Transform(row, self.row(22, 3, 23, delta=fade_d)),
+                  Transform(meter, self.meter(self.share(3, 48, fade_d), mc)), run_time=2.0)
+        self.wait(2.4)
+        self.play(*[FadeOut(m) for m in (row, key, query, need, need_lab, formula, legend_f)], run_time=0.7)
+        self.vectors(meter, mc)
+
+    def vectors(self, meter, mc):
+        O = np.array([-3.8, -2.3, 0])
+        L = 2.6
+        rng = np.random.default_rng(1)
+        bg_angles = np.radians(12 + rng.uniform(-4, 4, 9))
+        ev_angle = np.radians(80)
+        v_bg = L * np.array([np.cos(np.radians(12)), np.sin(np.radians(12)), 0])
+        v_ev = L * np.array([np.cos(ev_angle), np.sin(ev_angle), 0])
+        bg = VGroup(*[Arrow(O, O + L * np.array([np.cos(a), np.sin(a), 0]), buff=0, color=GREY_C, stroke_width=3,
+                            max_tip_length_to_length_ratio=0.08) for a in bg_angles])
+        ev = Arrow(O, O + v_ev, buff=0, color=C_INFO, stroke_width=5, max_tip_length_to_length_ratio=0.08)
+        lab_bg = txt("near-duplicate frames", 22, GREY_C).next_to(O + v_bg, RIGHT, buff=0.15)
+        lab_ev = txt("the event", 22, C_INFO).next_to(O + v_ev, UP, buff=0.1)
+        m_t = ValueTracker(self.share(3, 48, 0.7))
+        out = always_redraw(lambda: Arrow(O, O + m_t.get_value() * v_ev + (1 - m_t.get_value()) * v_bg, buff=0,
+                                          color=WHITE, stroke_width=7, max_tip_length_to_length_ratio=0.1))
+        lab_out = always_redraw(lambda: txt("output", 22).next_to(
+            O + m_t.get_value() * v_ev + (1 - m_t.get_value()) * v_bg, RIGHT, buff=0.12))
+        eq = MathTex(r"o = \sum_i w_i\, v_i \;\approx\; m\, v_{\text{event}} + (1-m)\, v_{\text{background}}",
+                     font_size=40).move_to([0.3, 2.3, 0])
+        mc2 = np.array([3.9, 0.45, 0])
+
+        def strip(k):
+            sq = VGroup(*[Square(0.2).set_fill(C_INFO if i < k else GREY_C, 0.95).set_stroke(width=0)
+                          for i in range(48)])
+            sq.arrange_in_grid(rows=3, cols=16, buff=0.05).move_to([3.9, -0.85, 0])
+            return sq
+
+        comp = strip(3)
+        comp_lab = txt("the 48 tokens in context", 20, C_DIM).next_to(comp, DOWN, buff=0.12)
+        self.say("Each attention output is a weighted average of what the tokens carry.", wait=0)
+        self.play(meter.animate.move_to(mc2), Write(eq), run_time=1.2)
+        self.play(LaggedStart(*[GrowArrow(a) for a in bg], lag_ratio=0.1), FadeIn(lab_bg), GrowArrow(ev),
+                  FadeIn(lab_ev), FadeIn(comp), FadeIn(comp_lab), run_time=1.6)
+        self.add(out, lab_out)
+        self.play(FadeIn(out), run_time=0.5)
+        self.say("Near-duplicate frames all point the same way. They don't average out:\n"
+                 "they add up, and drag the output toward the background.", wait=3.2)
+        m_new = self.share(30, 48)
+        self.say("Uniform sampling can't change the event's share. Moving the budget can.", wait=0)
+        self.play(m_t.animate.set_value(m_new), Transform(comp, strip(30)),
+                  Transform(meter, self.meter(m_new, mc2)), run_time=2.4)
+        self.wait(2.6)
+        out.clear_updaters()
+        lab_out.clear_updaters()
+        self.clear_all()
+
+
+# --------------------------------------------------------------------------
 # S6: the question decides what matters
 # --------------------------------------------------------------------------
 class S6_Question(Explainer):
@@ -825,6 +1124,164 @@ class S6_Question(Explainer):
         self.say("Uniform sampling ignores both. It spends the same on every second,\n"
                  "whatever the video and whatever the question.", wait=3.0)
         self.clear_all()
+
+
+class S6b_Bottleneck(Explainer):
+    def construct(self):
+        title = txt("Lens 3: the bottleneck", 40, C_FPS).to_edge(UP, buff=0.4)
+        self.play(FadeIn(title))
+        self.pipeline()
+        self.water()
+        self.merging()
+        self.clear_all()
+
+    def pipeline(self):
+        y = 0.55
+        frames = VGroup(*[D.snapshot(t, 0.66, border_width=1) for t in (0.5, 2.5, 3.0, 4.0)])
+        frames.arrange_in_grid(rows=2, cols=2, buff=0.06)
+        vbox = RoundedRectangle(width=1.85, height=1.35, corner_radius=0.12, color=GREY_B, stroke_width=2)
+        video = VGroup(vbox, frames.move_to(vbox)).move_to([-5.4, y, 0])
+        vlab = MathTex(r"\text{video } X", font_size=32).next_to(video, DOWN, buff=0.15)
+        funnel = Polygon([-4.0, y + 0.75, 0], [-2.6, y + 0.22, 0], [-2.6, y - 0.22, 0], [-4.0, y - 0.75, 0],
+                         color=C_FPS, stroke_width=2.5).set_fill(C_FPS, 0.12)
+        flab = txt("sample and\ntokenize", 20, C_FPS).next_to(funnel, DOWN, buff=0.2)
+        toks = VGroup(*[Square(0.2).set_fill(C_TOK, 0.9).set_stroke(width=0) for _ in range(5)])
+        toks.arrange(DOWN, buff=0.05).move_to([-1.85, y, 0])
+        tlab = MathTex(r"Z,\ |Z| \le B", font_size=30).next_to(toks, UP, buff=0.2)
+        model = VGroup(RoundedRectangle(width=1.9, height=1.1, corner_radius=0.12, color=GREY_B, stroke_width=2),
+                       txt("model", 26)).move_to([0.6, y, 0])
+        ans = VGroup(RoundedRectangle(width=2.0, height=0.8, corner_radius=0.12, color=C_INFO, stroke_width=2),
+                     MathTex(r"\text{answer } Y", font_size=32)).move_to([3.5, y, 0])
+        q = VGroup(RoundedRectangle(width=2.8, height=0.6, corner_radius=0.12, color=C_DIM, stroke_width=2),
+                   MathTex(r"\text{question } Q", font_size=30)).move_to([-1.2, 2.2, 0])
+        arrows = VGroup(
+            Arrow(video.get_right(), funnel.get_left(), buff=0.08, stroke_width=3, color=GREY_B),
+            Arrow(funnel.get_right(), toks.get_left(), buff=0.08, stroke_width=3, color=GREY_B),
+            Arrow(toks.get_right(), model.get_left(), buff=0.12, stroke_width=3, color=GREY_B),
+            Arrow(model.get_right(), ans.get_left(), buff=0.08, stroke_width=3, color=GREY_B),
+            Arrow(q.get_left() + 0.2 * RIGHT, funnel.get_top() + 0.1 * UP, buff=0.05, stroke_width=2, color=C_DIM),
+            Arrow(q.get_right() + 0.2 * LEFT, model.get_top() + 0.1 * UP, buff=0.05, stroke_width=2, color=C_DIM),
+        )
+        e1 = VGroup(MathTex(r"\max\ I(Z;\,X)", font_size=40), txt("keep everything about the video", 24, C_DIM))
+        e1.arrange(RIGHT, buff=0.5).move_to([0, -1.35, 0])
+        e2 = VGroup(MathTex(r"\max\ I(Z;\,Y \mid Q)\ \ \text{subject to}\ |Z| \le B", font_size=40),
+                    txt("keep what answers the question", 24, C_INFO))
+        e2.arrange(RIGHT, buff=0.5).move_to([0, -2.25, 0])
+        strike = Line(e1[0].get_left() + 0.1 * LEFT, e1[0].get_right() + 0.1 * RIGHT, color=C_WASTE, stroke_width=4)
+        self.say("Sampling and tokenizing form a bottleneck:\nof everything in the video, only B tokens get through.",
+                 wait=0)
+        self.play(FadeIn(video), FadeIn(vlab), GrowArrow(arrows[0]), DrawBorderThenFill(funnel), FadeIn(flab),
+                  run_time=1.4)
+        self.play(GrowArrow(arrows[1]), FadeIn(toks), FadeIn(tlab), GrowArrow(arrows[2]), FadeIn(model),
+                  GrowArrow(arrows[3]), FadeIn(ans), run_time=1.6)
+        self.play(FadeIn(q), GrowArrow(arrows[4]), GrowArrow(arrows[5]), run_time=1.0)
+        self.wait(1.6)
+        self.say("Maximizing the frame rate pushes toward keeping everything about the video.", wait=0)
+        self.play(Write(e1), run_time=1.4)
+        self.wait(1.6)
+        self.say("But the answer only needs what is informative about the question.\n"
+                 "Keep that, drop the rest: the information bottleneck.", wait=0)
+        self.play(Create(strike), e1.animate.set_opacity(0.45), Write(e2), run_time=1.8)
+        self.wait(2.8)
+        self.play(*[FadeOut(m) for m in (video, vlab, funnel, flab, toks, tlab, model, ans, q, arrows, e1, e2, strike)],
+                  run_time=0.7)
+
+    def water(self):
+        base, H, sx = -2.05, 3.4, 1.65
+        values = {"ready": 0.05, "take-off": 0.55, "flight": 1.0, "entry": 0.62, "ripples": 0.08}
+        top = base + H
+        x = -D.CLIP_LEN * sx / 2
+        vessels = []
+        for name, a, b in PHASES:
+            w = (b - a) * sx
+            floor = base + (1 - values[name]) * H * 0.9
+            vessels.append(dict(name=name, x0=x, x1=x + w, floor=floor, dur=b - a))
+            x += w
+
+        def alloc(level):
+            return np.array([v["dur"] * max(0.0, min(level, top) - v["floor"]) for v in vessels])
+
+        target = None
+        for lvl in np.linspace(base, top, 2001):
+            a = alloc(lvl)
+            if a.sum() > 0:
+                kappa = 16 / a.sum()
+                if abs(np.round(a * kappa).sum() - 16) < 0.5 and lvl > base + 0.55 * H:
+                    target = lvl
+                    break
+        target = target if target is not None else base + 0.65 * H
+        kappa = 16 / alloc(target).sum()
+
+        walls = VGroup()
+        solids = VGroup()
+        names = VGroup()
+        for v in vessels:
+            solids.add(Rectangle(width=v["x1"] - v["x0"], height=max(v["floor"] - base, 0.001), stroke_width=0)
+                       .set_fill(GREY_E, 1).move_to([(v["x0"] + v["x1"]) / 2, (v["floor"] + base) / 2, 0]))
+            walls.add(Line([v["x0"], v["floor"], 0], [v["x1"], v["floor"], 0], color=GREY_B, stroke_width=3))
+            names.add(txt(v["name"], 22, C_INFO if v["name"] == "flight" else C_DIM)
+                      .move_to([(v["x0"] + v["x1"]) / 2, base - 0.3, 0]))
+        for xx in sorted({v["x0"] for v in vessels} | {vessels[-1]["x1"]}):
+            walls.add(Line([xx, base, 0], [xx, top, 0], color=GREY_B, stroke_width=3))
+        level = ValueTracker(min(v["floor"] for v in vessels))
+
+        def water():
+            g = VGroup()
+            for v in vessels:
+                h = max(0.0, min(level.get_value(), top) - v["floor"])
+                r = Rectangle(width=v["x1"] - v["x0"] - 0.06, height=max(h, 0.001), stroke_width=0)
+                r.set_fill(C_TIME, 0.55 if h > 0 else 0.0)
+                g.add(r.move_to([(v["x0"] + v["x1"]) / 2, v["floor"] + h / 2, 0]))
+            return g
+
+        water_m = always_redraw(water)
+        counters = VGroup()
+        for i, v in enumerate(vessels):
+            num = DecimalNumber(0, num_decimal_places=0, font_size=30, color=C_TIME)
+            num.move_to([(v["x0"] + v["x1"]) / 2, top + 0.3, 0])
+            num.add_updater(lambda m, i=i: m.set_value(float(np.round(alloc(level.get_value())[i] * kappa))))
+            counters.add(num)
+        cl = txt("frames", 20, C_TIME).next_to(counters, RIGHT, buff=0.25)
+        line = always_redraw(lambda: DashedLine([vessels[0]["x0"], min(level.get_value(), top), 0],
+                                                [vessels[-1]["x1"], min(level.get_value(), top), 0],
+                                                color=C_TIME, stroke_width=2))
+        self.say("Say the question is: describe the dive.\nTake-off, flight and entry all matter, to different degrees.",
+                 wait=0)
+        self.play(FadeIn(solids), Create(walls), FadeIn(names), run_time=1.6)
+        self.wait(1.2)
+        self.say("Picture each part of the clip as a vessel:\nthe deeper it is, the more each frame there tells you.",
+                 wait=2.4)
+        self.add(water_m, line, counters)
+        self.play(FadeIn(cl), run_time=0.4)
+        self.say("Pour in a budget of 16 frames. The most valuable part fills first...", wait=0)
+        self.play(level.animate.set_value(target), run_time=5.0, rate_func=linear)
+        self.wait(0.6)
+        self.say("...until the next frame would be worth the same wherever it goes.\n"
+                 "That is water-filling, the optimal allocation.", wait=3.0)
+        self.say("Uniform sampling ignores the depths. Maximizing the frame rate fills\n"
+                 "every vessel to the brim. Adaptive sampling is a cheap way to pour.", wait=3.4)
+        for m in (water_m, line, *counters):
+            m.clear_updaters()
+        self.play(*[FadeOut(m) for m in (solids, walls, names, water_m, line, counters, cl)], run_time=0.7)
+
+    def merging(self):
+        cols = [GREY_C] * 4 + [C_INFO] * 2 + [GREY_C] * 4
+        row = VGroup(*[Square(0.45).set_fill(c, 0.95).set_stroke(width=0) for c in cols]).arrange(RIGHT, buff=0.12)
+        row.move_to([0, 0.6, 0])
+        merged = VGroup(Square(0.45).set_fill(GREY_C, 0.95).set_stroke(width=0),
+                        *[Square(0.45).set_fill(C_INFO, 0.95).set_stroke(width=0) for _ in range(2)],
+                        Square(0.45).set_fill(GREY_C, 0.95).set_stroke(width=0)).arrange(RIGHT, buff=0.12)
+        merged.move_to([0, -0.9, 0])
+        lab = txt("token merging and pooling", 26, C_DIM).next_to(row, UP, buff=0.35)
+        arrows = VGroup(*[Arrow(row[i].get_bottom(), merged[j].get_top(), buff=0.08, stroke_width=2,
+                                color=C_FAINT, max_tip_length_to_length_ratio=0.15)
+                          for i, j in ((0, 0), (1, 0), (2, 0), (3, 0), (4, 1), (5, 2), (6, 3), (7, 3), (8, 3), (9, 3))])
+        self.say("Token merging and pooling inside the model are bottlenecks too. Same rule:\n"
+                 "squeeze out what is predictable, keep what answers the question.", wait=0)
+        self.play(FadeIn(lab), LaggedStart(*[FadeIn(s) for s in row], lag_ratio=0.06), run_time=1.0)
+        self.play(LaggedStart(*[GrowArrow(a) for a in arrows], lag_ratio=0.05),
+                  LaggedStart(*[FadeIn(s, shift=0.2 * DOWN) for s in merged], lag_ratio=0.1), run_time=1.6)
+        self.wait(3.0)
 
 
 # --------------------------------------------------------------------------
@@ -1049,8 +1506,9 @@ class S9_Recap(Explainer):
     def construct(self):
         points = [
             ("A higher frame rate helps only where the video changes fast.", C_FPS),
-            ("Any constant rate is wrong somewhere: it misses fast moments\nor pays for still ones.", C_WASTE),
-            ("Adaptive sampling spends the budget where the video,\nand the question, need it.", C_INFO),
+            ("Elsewhere, extra frames are redundant: they cost tokens\nand dilute the attention the event gets.", C_WASTE),
+            ("The best budget puts each frame where it tells you\nthe most about the answer.", C_INFO),
+            ("Adaptive sampling approximates that, with a floor, clips,\ntimestamps and a time-aware scorer.", C_TOK),
         ]
         rows = VGroup()
         for s, col in points:
@@ -1059,17 +1517,18 @@ class S9_Recap(Explainer):
             rows.add(VGroup(dot, t).arrange(RIGHT, buff=0.35, aligned_edge=UP))
         for r in rows:
             r[0].shift(0.13 * DOWN)
-        rows.arrange(DOWN, aligned_edge=LEFT, buff=0.55).move_to([0, 1.1, 0])
+        rows.arrange(DOWN, aligned_edge=LEFT, buff=0.42).move_to([0, 1.25, 0])
         for r in rows:
             self.play(FadeIn(r, shift=0.15 * RIGHT), run_time=0.9)
-            self.wait(2.2)
-        tag = txt("Not more frames. Better-placed frames.", 46, C_FPS).move_to([0, -1.25, 0])
+            self.wait(2.0)
+        tag = txt("Not more frames. Better-placed frames.", 46, C_FPS).move_to([0, -1.75, 0])
         self.play(Write(tag), run_time=1.8)
         self.wait(2.2)
         credits = txt(
-            "Diving example: synthetic, in the style of Diving48 (Li, Li & Vasconcelos, ECCV 2018).\n"
-            "Ideas distilled from work on frame and token allocation (Apollo, Opt-Visor), high-frame-rate video LLMs\n"
-            "(F-16, MotionBench) and adaptive frame selection (AKS, BOLT, F2C, LoHi, KFS-Bench).",
+            "Diving example: synthetic, in the style of Diving48 (Li, Li & Vasconcelos, ECCV 2018).  Lenses: information bottleneck\n"
+            "(Tishby, Pereira & Bialek, 1999), attention fading (Scalable-Softmax, 2025), context rot (Chroma, 2025).  Ideas distilled from\n"
+            "frame and token allocation (Apollo, Opt-Visor), high-frame-rate video LLMs (F-16, MotionBench) and adaptive selection\n"
+            "(AKS, BOLT, F2C, LoHi, KFS-Bench).",
             18, C_DIM).to_edge(DOWN, buff=0.4)
         self.play(FadeIn(credits))
         self.wait(4.0)

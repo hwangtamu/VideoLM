@@ -441,14 +441,16 @@ def _clip_rect(x0, x1, y0, y1, wx0, wx1, wy0, wy1):
 
 
 def snapshot(t: float, width: float, border_color=WHITE, border_width: float = 2.0,
-             zoom: float = 1.0) -> VGroup:
+             zoom: float = 1.0, center=None) -> VGroup:
     """A vector thumbnail of the follow-camera view at time t (centred at ORIGIN).
 
-    zoom > 1 gives a close-up centred on the diver.
+    zoom > 1 gives a close-up centred on the diver; center fixes the camera.
     """
     height = width * 10 / 16
     win_h, win_w = WIN_H / zoom, WIN_W / zoom
-    if zoom != 1.0 and visible_diver(t):
+    if center is not None:
+        cx, cy = center
+    elif zoom != 1.0 and visible_diver(t):
         cx, cy = com_at(t)
     else:
         cx, cy = camera_center(t)
@@ -527,12 +529,13 @@ def color_field(t: float, pts: np.ndarray) -> np.ndarray:
     return rgb
 
 
-def pixel_colors(t: float, cols: int, rows: int, ss: int = 4) -> np.ndarray:
-    cx, cy = camera_center(t)
-    cw, ch = WIN_W / cols, WIN_H / rows
+def pixel_colors(t: float, cols: int, rows: int, ss: int = 4, center=None, zoom: float = 1.0) -> np.ndarray:
+    cx, cy = camera_center(t) if center is None else center
+    win_w, win_h = WIN_W / zoom, WIN_H / zoom
+    cw, ch = win_w / cols, win_h / rows
     offs = (np.arange(ss) + 0.5) / ss
-    gx = cx - WIN_W / 2 + (np.arange(cols)[:, None] + offs[None, :]).ravel() * cw
-    gy = cy - WIN_H / 2 + (np.arange(rows)[:, None] + offs[None, :]).ravel() * ch
+    gx = cx - win_w / 2 + (np.arange(cols)[:, None] + offs[None, :]).ravel() * cw
+    gy = cy - win_h / 2 + (np.arange(rows)[:, None] + offs[None, :]).ravel() * ch
     X, Y = np.meshgrid(gx, gy)  # (rows*ss, cols*ss)
     rgb = color_field(t, np.stack([X.ravel(), Y.ravel()], axis=1)).reshape(rows * ss, cols * ss, 3)
     return rgb.reshape(rows, ss, cols, ss, 3).mean(axis=(1, 3))  # (rows, cols, 3), row 0 at bottom

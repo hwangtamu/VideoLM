@@ -61,14 +61,50 @@ The on-screen captions, in order. To add a voiceover, read these lines: the anim
 - And most of the extra frames add length, not information.
 - Maximizing FPS means paying the fastest moment's price for every second.
 
-## 6. The question decides what matters (`S6_Question`)
+## 6. Lens 1: redundancy (`S5b_Redundancy`)
+
+- Why do extra frames hurt, and not just cost more? Three lenses: redundancy, attention and the bottleneck.
+- What a new frame adds is its difference from the frame before it.
+- Standing still, almost nothing changes between frames. Mid-flight, a lot does.
+- Treat each frame as catching whatever changed since the last one. The closer the frames, the less each one catches.
+- So the information captured levels off at what actually changes: about 25 frames' worth in this clip. The cost does not level off.
+- At 12 frames per second you pay for 72 frames and get about 18 frames' worth. The gap is redundancy: tokens paid for that carry nothing new.
+- Video codecs already work this way: a frame that barely changed costs almost no bits.
+- A uniform sampler pays the same tokens for every frame, new or not.
+- Past the rate at which the picture changes, extra frames add tokens, not information.
+
+## 7. Lens 2: attention (`S5c_Attention`)
+
+- Attention hands out a fixed amount of focus across every token in the context.
+- The event's share depends on how many tokens it has, and how strongly it stands out from the rest. *(On screen: m = k·e^Δ / (k·e^Δ + N − k).)*
+- Double the frame rate uniformly: event and background double together. The share does not move.
+- A longer video under the same budget leaves the event fewer tokens, and its share collapses.
+- To hold its share, attention must get sharper as the context grows, roughly like the log of its length.
+- Past the lengths it was trained on, a model doesn't sharpen enough. Attention flattens out: one cause of context rot.
+- Each attention output is a weighted average of what the tokens carry.
+- Near-duplicate frames all point the same way. They don't average out: they add up, and drag the output toward the background.
+- Uniform sampling can't change the event's share. Moving the budget can.
+
+## 8. The question decides what matters (`S6_Question`)
 
 - What a model should look at also depends on what it is asked.
 - Same video, three questions, three different sets of useful frames.
 - Put the two together: importance is how fast the picture changes, times how relevant that moment is to the question.
 - Uniform sampling ignores both. It spends the same on every second, whatever the video and whatever the question.
 
-## 7. Adaptive sampling (`S7_Adaptive`)
+## 9. Lens 3: the bottleneck (`S6b_Bottleneck`)
+
+- Sampling and tokenizing form a bottleneck: of everything in the video, only B tokens get through.
+- Maximizing the frame rate pushes toward keeping everything about the video. *(On screen: max I(Z; X).)*
+- But the answer only needs what is informative about the question. Keep that, drop the rest: the information bottleneck. *(On screen: max I(Z; Y | Q) subject to |Z| ≤ B.)*
+- Say the question is: describe the dive. Take-off, flight and entry all matter, to different degrees.
+- Picture each part of the clip as a vessel: the deeper it is, the more each frame there tells you.
+- Pour in a budget of 16 frames. The most valuable part fills first...
+- ...until the next frame would be worth the same wherever it goes. That is water-filling, the optimal allocation.
+- Uniform sampling ignores the depths. Maximizing the frame rate fills every vessel to the brim. Adaptive sampling is a cheap way to pour.
+- Token merging and pooling inside the model are bottlenecks too. Same rule: squeeze out what is predictable, keep what answers the question.
+
+## 10. Adaptive sampling (`S7_Adaptive`)
 
 - Start from importance: how much each moment matters for the question.
 - Add it up over time. The running total climbs fastest where importance is high.
@@ -79,7 +115,7 @@ The on-screen captions, in order. To add a voiceover, read these lines: the anim
 - Adaptive puts 15 there: enough to follow every turn.
 - Where does importance come from? A cheap pre-scan: frame differences at low resolution, scene cuts, similarity to the question.
 
-## 8. Four guardrails (`S8_Guardrails`)
+## 11. Four guardrails (`S8_Guardrails`)
 
 - Adaptive sampling can fail in its own ways. Four guardrails help.
 - Pure importance can go blind: whole-video questions and surprises need some frames everywhere.
@@ -92,9 +128,10 @@ The on-screen captions, in order. To add a voiceover, read these lines: the anim
 - It can't read 'after', 'before' or 'how many'. Scoring must understand time.
 - And it must cost far less than what it saves: score from cheap, low-resolution views.
 
-## 9. Recap (`S9_Recap`)
+## 12. Recap (`S9_Recap`)
 
 - A higher frame rate helps only where the video changes fast.
-- Any constant rate is wrong somewhere: it misses fast moments or pays for still ones.
-- Adaptive sampling spends the budget where the video, and the question, need it.
+- Elsewhere, extra frames are redundant: they cost tokens and dilute the attention the event gets.
+- The best budget puts each frame where it tells you the most about the answer.
+- Adaptive sampling approximates that, with a floor, clips, timestamps and a time-aware scorer.
 - Not more frames. Better-placed frames.
