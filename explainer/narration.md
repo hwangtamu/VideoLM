@@ -35,11 +35,12 @@ opens with a real clip and one extra line.
 - A backward spin now looks like a forward one, and the label would change.
 - At 3 frames per second, it lands on the same pose every time.
 - This is the wagon-wheel effect, and it is why spinning wheels look like they turn backward on film.
-- The rule behind all three cases:
+- The rule behind all three cases, for a steady spin:
 - How fast does a diver spin? Start with the fall from 10 meters.
 - Three and a half turns in that time: about 3 turns per second while tucked.
-- So the flight needs more than 6 frames per second, and about 12 to follow it.
-- For fast motion, then, a higher frame rate really does help.
+- So, in this model: more than 6 frames per second to see the direction, and about 12 to follow the spin.
+- These are order-of-magnitude numbers. Real motion isn't band-limited: read them as a guide, not as a strict minimum for real videos or models.
+- Still, the point stands: for fast motion, dense sampling can be essential.
 
 ## 4. Information is uneven in time (`S04_Uneven`)
 
@@ -59,18 +60,18 @@ opens with a real clip and one extra line.
 - Attention compares every token with every other token.
 - Those are the obvious costs. But extra frames can also make answers worse, and three lenses show why.
 
-## 6. Lens 1: redundancy (`S06_Redundancy`)
+## 6. Lens 1, acquisition: redundancy (`S06_Redundancy`)
 
 - How much new information does a frame carry? Only what changed since the frame before it.
 - Standing still, almost nothing changes between frames. Mid-flight, a lot does.
-- Treat each frame as catching whatever changed since the last one. The closer the frames, the less each one catches.
+- A simple model: each frame catches whatever changed since the last one. The closer the frames, the less each one catches.
 - So the information captured levels off at what actually changes: about 25 frames' worth, the same green area as before. The cost does not level off.
-- At 12 frames per second you pay for 72 frames and get about 18 frames' worth. The gap is redundancy: tokens paid for that carry nothing new.
+- In this model, 12 frames per second pays for 72 frames and gets about 18 frames' worth. The gap is redundancy: tokens paid for that carry little that is new.
 - Video codecs already work this way: a frame that barely changed costs almost no bits.
 - A uniform sampler pays the same tokens for every frame, new or not.
-- Past the rate at which the picture changes, extra frames add tokens, not information.
+- Beyond a task-dependent rate, extra frames add diminishing task-relevant information, though they can still help with noise and fine detail.
 
-## 7. Lens 2: the bottleneck (`S07_Bottleneck`)
+## 7. Lens 2, preservation: the bottleneck (`S07_Bottleneck`)
 
 - How much information about the answer gets through the sampler? First: what counts as information depends on the question.
 - Same video, three questions, three different sets of useful frames.
@@ -78,40 +79,47 @@ opens with a real clip and one extra line.
 - Maximizing the frame rate pushes toward keeping everything about the video.
 - But the answer only needs what is informative about the question. Keep that, drop the rest: the information bottleneck.
 
-## 8. Lens 2: the bottleneck, continued (`S08_Fano`)
+## 8. Lens 2, preservation: the bottleneck (continued) (`S08_Fano`)
 
 - Follow the information about the answer: from the true dive, to the video, to the sampled frames, to the model's guess.
 - Each step can only lose information about the answer, never create it.
 - That is the data-processing inequality: whatever the sampler drops, no model downstream can recover.
 - Fano's inequality turns the bits still unknown into a floor on the error rate.
-- Naming one of 48 dives takes about 5.6 bits. If the frames leave 3 of them unknown, say because the spin was aliased, every model is wrong at least 37% of the time.
+- Naming one of 48 equally likely dives takes about 5.6 bits. If the frames leave 3 unknown, say because the spin was aliased, every model is wrong at least 37% of the time.
 - If the frames say nothing about the dive, the best anyone can do is guess.
-- One caution: adding frames never raises this floor, since more observations can't remove information. Under a fixed budget, where the frames go decides it.
+- Careful: Fano links lost information to errors. It does not say that more frames lose information.
+- Added on top of the frames you have, extra frames can't raise this floor. Under a fixed budget, they replace something: detail per frame, or coverage.
+- That trade can squeeze out information the answer needs. That is where the bottleneck binds.
 - And whatever information survives still has to be found among all the other tokens. That is the third lens.
 
-## 9. Lens 3: attention dilution (`S09_Dilution`)
+## 9. Lens 3, utilization: attention dilution (`S09_Dilution`)
 
 - Whatever survives the sampler still has to be found among all the other tokens in the context.
 - Attention hands out a fixed amount of focus across every token in the context.
 - The event's share depends on how many tokens it has, and how strongly it stands out from the rest.
-- Double the frame rate uniformly: event and background double together. The share does not move; only the context gets longer.
-- A longer video under the same budget leaves the event fewer tokens, and its share collapses. That is attention dilution.
-- To hold its share, attention must get sharper as the context grows, roughly like the log of its length.
-- Past the lengths it was trained on, a model doesn't sharpen enough. Attention flattens out: one cause of context rot.
+- Divide through by N: only p, the fraction of tokens carrying the evidence, and Δ matter. The total length drops out.
+- Double the frame rate uniformly: event and background double together. p stays put, so the share stays put. Uniform densification alone doesn't dilute.
+- Dilution needs irrelevant tokens to grow faster than the evidence, as in a longer video under the same budget. p falls, and the share collapses: attention dilution.
+- If the evidence keeps a fixed number of tokens while the context grows, holding the share needs Δ to grow like log N.
+- And Δ itself can fall: coarser tokens under a fixed budget blur the evidence, and past its training lengths a model may not sharpen enough.
+- Either way attention flattens: one proposed cause of context rot.
 - Each attention output is a weighted average of what the tokens carry.
-- Near-duplicate frames all point the same way. They don't average out: they add up, and drag the output toward the background.
-- Uniform sampling can't change the event's share. Moving the budget can.
-- So the information can all be in the context and still go unused. Fano bounds the best case; dilution is why real models fall short of it.
+- When background tokens dominate, near-duplicates don't average out: they add up, and drag the output toward the background.
+- Uniform sampling leaves p where it is. Moving the budget toward the evidence raises it.
+- So information can be in the context and still go unused. Fano bounds the best case; dilution is one reason real models can fall short of it.
 
 ## 10. The fix: allocate by importance (`S10_Allocation`)
 
 - Now put the lenses together. Lens 1 says where the picture changes; Lens 2 says what the question needs.
 - Multiply them, and you get importance: what a frame is worth at each moment.
 - Uniform sampling ignores both. It spends the same on every second, whatever the video and whatever the question.
+- Motion × relevance is a heuristic, not the optimum: a still but telling moment, like the stance before take-off, can be undervalued.
+- The principled target is marginal information gain: what frame t adds about the answer, given the frames S already chosen.
+- It folds redundancy and the bottleneck into one quantity. Motion × relevance is a cheap proxy for it.
 - With a fixed budget, the best allocation is water-filling. Take a question where several parts matter: describe the dive. Take-off, flight, entry.
 - Picture each part of the clip as a vessel: the deeper it is, the more each frame there tells you.
 - Pour in a budget of 16 frames. The most valuable part fills first...
-- ...until the next frame would be worth the same wherever it goes. That is water-filling, the optimal allocation.
+- ...until the next frame would be worth the same wherever it goes. That is water-filling: optimal when each part's value saturates as frames are added.
 - Uniform sampling ignores the depths. Maximizing the frame rate fills every vessel to the brim. Adaptive sampling is a cheap way to pour.
 
 ## 11. Adaptive sampling (`S11_Adaptive`)
@@ -128,7 +136,7 @@ opens with a real clip and one extra line.
 ## 12. Four guardrails (`S12_Guardrails`)
 
 - Adaptive sampling can fail in its own ways. Four guardrails help.
-- Pure importance can go blind: whole-video questions and surprises need some frames everywhere.
+- Pure importance can go blind: whole-video questions, surprises and still-but-telling moments need some frames everywhere.
 - So mix in a little uniform sampling: a floor under the importance curve.
 - A lone frame shows a pose. Motion lives between neighboring frames.
 - So spend frames in short bursts: clips, not isolated frames.
@@ -138,10 +146,18 @@ opens with a real clip and one extra line.
 - It can't read 'after', 'before' or 'how many'. Scoring must understand time.
 - And it must cost far less than what it saves: score from cheap, low-resolution views.
 
-## 13. Recap (`S13_Recap`)
+## 13. What would test this (`S13_Evidence`)
 
-- A higher frame rate helps only where the video changes fast.
-- Beyond that, extra frames are redundant: tokens with little new information.
-- What the budget keeps about the answer caps accuracy (Fano), and attention dilution keeps models below that cap.
-- So spend frames by importance, with a floor, clips, timestamps and a time-aware scorer.
+- Everything so far is a model: physics, information theory and a stylized dive. None of it is measured yet.
+- Four experiments would separate the three effects.
+- Two curves to measure: with fixed tokens per frame, and with a fixed total budget.
+- Drawn here as the shapes the three lenses predict, not as data. The experiments decide whether they hold.
+
+## 14. Recap (`S14_Recap`)
+
+- Higher sampling rates give finer temporal observations, but not proportionally more task-relevant information.
+- Acquisition: temporal redundancy limits what each new frame adds.
+- Preservation: a finite budget limits what survives.
+- Utilization: attention dilution may limit what the model uses.
+- Under a finite budget, the goal is not the highest sampling rate, but the most task-relevant information acquired, preserved and used.
 - Not more frames. Better-placed frames.
