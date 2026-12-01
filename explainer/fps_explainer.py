@@ -10,7 +10,7 @@ Is a higher frame rate always better? The video argues from first principles:
   S06 Lens 1, redundancy: a frame adds only what changed; codecs know this.
   S07 Lens 2, the bottleneck: what counts as information depends on the question.
   S08 Lens 2, continued: the data-processing and Fano inequalities cap accuracy.
-  S09 Lens 3, context dilution: the event's share of attention, and context rot.
+  S09 Lens 3, attention dilution: the event's share of attention, and context rot.
   S10 The fix: importance = change x relevance; water-filling is the ideal.
   S11 Adaptive sampling: a cheap way to pour (inverse CDF).
   S12 Guardrails: keep a floor, take clips, stamp the time, score cheaply.
@@ -756,23 +756,25 @@ class S05_Cost(Explainer):
         self.play(*[FadeOut(m) for m in self.mobjects if m is not title and m is not self.caption], run_time=0.7)
         spec = [("1", "Redundancy", "how much new information each frame carries"),
                 ("2", "The bottleneck", "how much information about the answer gets through"),
-                ("3", "Context dilution", "how much of it a model can actually use")]
+                ("3", "Attention dilution", "how much of it a model can actually use")]
+        names = [txt(name, 34) for _, name, _ in spec]
+        x_desc = -5.2 + max(nm.width for nm in names) + 0.6
         lines = VGroup()
-        for i, (n, name, desc) in enumerate(spec):
+        for i, ((n, _, desc), nm) in enumerate(zip(spec, names)):
             y = 1.3 - 1.15 * i
             num = txt(n, 36, C_FPS).move_to([-5.75, y, 0])
-            nm = txt(name, 34)
             nm.move_to([-5.2 + nm.width / 2, y, 0])
             ds = txt(desc, 24, C_DIM)
-            ds.move_to([-1.25 + ds.width / 2, y, 0])
+            ds.move_to([x_desc + ds.width / 2, y, 0])
             lines.add(VGroup(num, nm, ds))
+        lines.set_x(0)
         self.play(LaggedStart(*[FadeIn(line, shift=0.1 * RIGHT) for line in lines], lag_ratio=0.45), run_time=2.4)
         self.wait(3.4)
         self.clear_all()
 
 
 # --------------------------------------------------------------------------
-# S06-S09: three lenses (redundancy, the bottleneck, context dilution)
+# S06-S09: three lenses (redundancy, the bottleneck, attention dilution)
 # --------------------------------------------------------------------------
 NF_GRID = np.array([D.needed_fps_smooth(x) for x in GRID])
 R_CUM = np.concatenate([[0.0], np.cumsum(0.5 * (NF_GRID[1:] + NF_GRID[:-1]) * np.diff(GRID))])
@@ -1126,7 +1128,7 @@ class S08_Fano(Explainer):
                  wait=2.6)
 
 class S09_Dilution(Explainer):
-    TITLE = "Lens 3: context dilution"
+    TITLE = "Lens 3: attention dilution"
 
     DELTA = 1.5
     W_ROW = 11.0
@@ -1164,7 +1166,7 @@ class S09_Dilution(Explainer):
         return VGroup(frame, green, lab).move_to(center)
 
     def construct(self):
-        title = txt("Lens 3: context dilution", 40, C_FPS).to_edge(UP, buff=0.4)
+        title = txt("Lens 3: attention dilution", 40, C_FPS).to_edge(UP, buff=0.4)
         mc = np.array([-3.6, 2.3, 0])
         formula = MathTex(r"m", "=", r"\frac{k\,e^{\Delta}}{k\,e^{\Delta} + (N-k)}", font_size=44).move_to([3.6, 2.2, 0])
         legend_f = txt("k: event tokens    N: all tokens\nΔ: how much the event stands out", 22, C_DIM)
@@ -1197,7 +1199,7 @@ class S09_Dilution(Explainer):
         m3 = self.share(3, 48)
         row3 = self.row(22, 3, 23)
         self.say("A longer video under the same budget leaves the event fewer tokens,\n"
-                 "and its share collapses. That is context dilution.", wait=0)
+                 "and its share collapses. That is attention dilution.", wait=0)
         self.play(Transform(row, row3), Transform(meter, self.meter(m3, mc)), run_time=1.6)
         self.wait(1.8)
 
@@ -1617,7 +1619,7 @@ class S13_Recap(Explainer):
             ("A higher frame rate helps only where the video changes fast.", C_FPS),
             ("Beyond that, extra frames are redundant:\ntokens with little new information.", C_WASTE),
             ("What the budget keeps about the answer caps accuracy (Fano),\n"
-             "and context dilution keeps models below that cap.", C_INFO),
+             "and attention dilution keeps models below that cap.", C_INFO),
             ("So spend frames by importance, with a floor, clips,\ntimestamps and a time-aware scorer.", C_TOK),
         ]
         rows = VGroup()

@@ -89,13 +89,13 @@ opens with a real clip and one extra line.
 - One caution: adding frames never raises this floor, since more observations can't remove information. Under a fixed budget, where the frames go decides it.
 - And whatever information survives still has to be found among all the other tokens. That is the third lens.
 
-## 9. Lens 3: context dilution (`S09_Dilution`)
+## 9. Lens 3: attention dilution (`S09_Dilution`)
 
 - Whatever survives the sampler still has to be found among all the other tokens in the context.
 - Attention hands out a fixed amount of focus across every token in the context.
 - The event's share depends on how many tokens it has, and how strongly it stands out from the rest.
 - Double the frame rate uniformly: event and background double together. The share does not move; only the context gets longer.
-- A longer video under the same budget leaves the event fewer tokens, and its share collapses. That is context dilution.
+- A longer video under the same budget leaves the event fewer tokens, and its share collapses. That is attention dilution.
 - To hold its share, attention must get sharper as the context grows, roughly like the log of its length.
 - Past the lengths it was trained on, a model doesn't sharpen enough. Attention flattens out: one cause of context rot.
 - Each attention output is a weighted average of what the tokens carry.
@@ -142,6 +142,6 @@ opens with a real clip and one extra line.
 
 - A higher frame rate helps only where the video changes fast.
 - Beyond that, extra frames are redundant: tokens with little new information.
-- What the budget keeps about the answer caps accuracy (Fano), and context dilution keeps models below that cap.
+- What the budget keeps about the answer caps accuracy (Fano), and attention dilution keeps models below that cap.
 - So spend frames by importance, with a floor, clips, timestamps and a time-aware scorer.
 - Not more frames. Better-placed frames.
