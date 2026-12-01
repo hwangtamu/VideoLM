@@ -854,9 +854,9 @@ class S5b_Redundancy(Explainer):
         self.play(*[FadeOut(m) for r in rows for m in r], FadeOut(heads), run_time=0.7)
 
     def saturation(self):
-        ax = Axes(x_range=[0, 24, 4], y_range=[0, 80, 20], x_length=8.4, y_length=4.0, tips=False,
+        ax = Axes(x_range=[0, 24, 4], y_range=[0, 80, 20], x_length=8.4, y_length=3.6, tips=False,
                   axis_config={"color": GREY_B, "include_numbers": True, "font_size": 22, "stroke_width": 2})
-        ax.move_to([-1.8, -0.15, 0])
+        ax.move_to([-1.8, 0.1, 0])
         xl = txt("frames per second", 22, C_DIM).next_to(ax.x_axis, DOWN, buff=0.4).align_to(ax.x_axis, RIGHT)
         yl = txt("frames' worth", 22, C_DIM).rotate(PI / 2).next_to(ax.y_axis, LEFT, buff=0.45)
         f_top = 80 / D.CLIP_LEN
