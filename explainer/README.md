@@ -1,6 +1,6 @@
 # Is a higher frame rate always better? (explainer video)
 
-A 3Blue1Brown-style animated explainer, made with [Manim Community](https://www.manim.community/). It explains the gains and losses of pushing a video-language model's input frame rate up, and why adaptive frame sampling is a better use of a fixed token budget. It runs about 9 minutes (9:08) at 1920×1080, 30 fps.
+A 3Blue1Brown-style animated explainer, made with [Manim Community](https://www.manim.community/). It explains the gains and losses of pushing a video-language model's input frame rate up, and why adaptive frame sampling is a better use of a fixed token budget. It runs about 9.5 minutes (9:37) at 1920×1080, 30 fps.
 
 The rendered video is committed here as [`fps_explainer.mp4`](fps_explainer.mp4). Re-running `./render.sh` overwrites it.
 
@@ -17,7 +17,7 @@ The video runs in three parts: the problem, three lenses on why extra frames can
 | **The problem** | |
 | `S01_Hook` | A dive, in real time and in slow motion. In Diving48 the label (take-off, somersaults, twists, position) describes motion, so one frame can't give the class. |
 | `S02_Budget` | A model sees sampled frames cut into tokens, under a fixed budget, *N = f × T × n ≤ B*. Doubling the frame rate halves either the detail per frame or the time covered. |
-| `S03_Aliasing` | What a higher frame rate buys. At 2 fps the flight is three poses; at 12 fps every quarter turn is visible. The wagon-wheel effect: 4 fps makes a backward spin look forward, 3 fps freezes it. The Nyquist rule *f_sample > 2 f_spin*, for a steady spin, plus the fall time from 10 m, gives more than 6 fps to see the direction and about 12 as a rule of thumb. These are order-of-magnitude numbers, not minimum rates for real videos or models. |
+| `S03_Aliasing` | What a higher frame rate buys. At 2 fps the flight is three poses; at 12 fps every quarter turn is visible. The wagon-wheel effect: 4 fps makes a backward spin look forward, 3 fps freezes it. The Nyquist rule *f_sample > 2 f_spin* holds for a steady spin and an observer with no prior knowledge; with the fall time from 10 m it gives more than 6 fps to see the direction, and about 12 as a rule of thumb. The factor of two pays for not knowing the direction: knowing it relaxes the rule to *f_sample > f_spin* (> 3 fps), and a known range of plausible spin rates to *f_sample > f_max − f_min*. Physics supplies such priors (angular momentum is conserved in flight, so the spin cannot reverse), but the direction itself must be seen at take-off, since Back and Inward dives share a stance and spin opposite ways. These are order-of-magnitude numbers, not minimum rates for real videos or models. |
 | `S04_Uneven` | Information is uneven in time. The frame rate each moment needs, against constant 12 fps (about 72 frames paid for, about 25 needed) and constant 2 fps (aliased flight). Waste = peak rate ÷ average need, which grows as the action gets rarer. |
 | `S05_Cost` | Compute grows with *f* and attention with *N²*. Then a roadmap of the three lenses. |
 | **Three lenses** | |

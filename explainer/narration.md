@@ -39,8 +39,14 @@ opens with a real clip and one extra line.
 - How fast does a diver spin? Start with the fall from 10 meters.
 - Three and a half turns in that time: about 3 turns per second while tucked.
 - So, in this model: more than 6 frames per second to see the direction, and about 12 to follow the spin.
+- The factor of two is the price of not knowing the direction: a ¾-turn step backward looks exactly like a ¼-turn step forward.
+- Know the direction, and more than one frame per turn is enough: at 4 fps, a model that knows it's a back dive reads the ¾ step correctly.
+- Know a range of plausible spin rates, and fewer frames still: two rates are confused only if they differ by a multiple of the frame rate.
+- Physics supplies such priors. In the air, angular momentum is conserved: the spin cannot reverse, and its rate changes only with the body's shape.
+- But the direction must be seen somewhere. Back and inward dives share a stance and spin opposite ways: the evidence is in the take-off.
+- So priors don't remove the need for frames; they move it toward the take-off. One more reason to place frames where the evidence is.
 - These are order-of-magnitude numbers. Real motion isn't band-limited: read them as a guide, not as a strict minimum for real videos or models.
-- Still, the point stands: for fast motion, dense sampling can be essential.
+- Still, the point stands: where fast motion carries the evidence, dense sampling can be essential.
 
 ## 4. Information is uneven in time (`S04_Uneven`)
 

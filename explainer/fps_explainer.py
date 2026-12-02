@@ -541,10 +541,10 @@ class S03_Aliasing(Explainer):
         rule = MathTex(r"f_{\text{sample}}", ">", "2", r"\times", r"f_{\text{spin}}", font_size=66)
         rule[0].set_color(C_FPS)
         rule[4].set_color(C_INFO)
-        rule.move_to([0, 2.95, 0])
-        expl = txt("More than two frames per turn, or you cannot tell which way it spins.", 30)
-        expl.next_to(rule, DOWN, buff=0.35)
-        name = txt("(the Nyquist rate, for a steady periodic spin)", 26, C_DIM).next_to(expl, DOWN, buff=0.15)
+        rule.move_to([0, 3.2, 0])
+        expl = txt("With no prior knowledge, it takes more than two frames per turn\nto tell which way it spins.", 28)
+        expl.next_to(rule, DOWN, buff=0.22)
+        name = txt("(the Nyquist rate, for a steady periodic spin)", 24, C_DIM).next_to(expl, DOWN, buff=0.1)
         self.say("The rule behind all three cases, for a steady spin:", wait=0, anims=[Write(rule)], run_time=1.4)
         self.play(FadeIn(expl), FadeIn(name))
         self.wait(2.2)
@@ -562,7 +562,7 @@ class S03_Aliasing(Explainer):
         lines[1][0].set_color(C_INFO)
         lines[2][0].set_color(C_FPS)
         est = tag("order-of-magnitude estimate: a steady spin, a fall from rest (take-off speed ignored)", 20)
-        est.move_to([0, 1.02, 0])
+        est.move_to([0, 1.15, 0])
         self.say("How fast does a diver spin? Start with the fall from 10 meters.", wait=0, anims=[FadeIn(est)])
         self.play(Write(lines[0]), run_time=1.8)
         self.wait(1.2)
@@ -575,10 +575,66 @@ class S03_Aliasing(Explainer):
         typical = txt("Common video-LLM settings sample 1 to 2 frames per second.", 30, C_WASTE)
         typical.next_to(lines, DOWN, buff=0.45)
         self.play(FadeIn(typical, shift=0.1 * UP))
+        self.wait(1.6)
+        self.play(FadeOut(lines), FadeOut(typical), FadeOut(est), run_time=0.6)
+        self.priors()
         self.say("These are order-of-magnitude numbers. Real motion isn't band-limited:\n"
                  "read them as a guide, not as a strict minimum for real videos or models.", wait=3.2)
-        self.say("Still, the point stands: for fast motion, dense sampling can be essential.", wait=2.4)
+        self.say("Still, the point stands: where fast motion carries the evidence,\ndense sampling can be essential.",
+                 wait=2.6)
         self.clear_all()
+
+    # -- what prior knowledge buys ------------------------------------------------
+    def priors(self):
+        spec = [("nothing", r"f_{\text{sample}} > 2\,f_{\text{spin}}", "> 6 fps"),
+                ("the spin direction", r"f_{\text{sample}} > f_{\text{spin}}", "> 3 fps"),
+                ("a range of spin rates", r"f_{\text{sample}} > f_{\max} - f_{\min}", "fewer still")]
+        xs = (-4.3, 0.7, 4.9)
+        heads = VGroup(txt("what the observer knows", 24, C_DIM).move_to([xs[0], 0.95, 0]),
+                       txt("condition", 24, C_DIM).move_to([xs[1], 0.95, 0]),
+                       txt("this dive (3 turns/s)", 24, C_DIM).move_to([xs[2], 0.95, 0]))
+        rows = VGroup()
+        for i, (know, cond, val) in enumerate(spec):
+            y = 0.25 - 0.85 * i
+            rows.add(VGroup(txt(know, 28).move_to([xs[0], y, 0]),
+                            MathTex(cond, font_size=38).move_to([xs[1], y, 0]),
+                            txt(val, 28, C_FPS).move_to([xs[2], y, 0])))
+        self.say("The factor of two is the price of not knowing the direction:\n"
+                 "a ¾-turn step backward looks exactly like a ¼-turn step forward.", wait=0)
+        self.play(FadeIn(heads), FadeIn(rows[0], shift=0.1 * RIGHT), run_time=1.0)
+        self.wait(2.4)
+        self.say("Know the direction, and more than one frame per turn is enough:\n"
+                 "at 4 fps, a model that knows it's a back dive reads the ¾ step correctly.", wait=0)
+        self.play(FadeIn(rows[1], shift=0.1 * RIGHT), run_time=0.8)
+        self.wait(3.2)
+        self.say("Know a range of plausible spin rates, and fewer frames still:\n"
+                 "two rates are confused only if they differ by a multiple of the frame rate.", wait=0)
+        self.play(FadeIn(rows[2], shift=0.1 * RIGHT), run_time=0.8)
+        self.wait(3.0)
+        self.say("Physics supplies such priors. In the air, angular momentum is conserved:\n"
+                 "the spin cannot reverse, and its rate changes only with the body's shape.", wait=3.2)
+        self.play(FadeOut(heads), FadeOut(rows), run_time=0.6)
+
+        def stance(x, theta, sign, label, col):
+            c = np.array([x, -0.35, 0.0])
+            body = D.diver_pose(D.POSES["arms_up"], theta, c, 1.9)
+            start = PI / 2 - 0.25 * sign
+            arc = Arc(radius=1.25, start_angle=start, angle=1.5 * sign, arc_center=c, color=col,
+                      stroke_width=4).add_tip(tip_length=0.2)
+            lab = txt(label, 26, col).move_to(c + 1.55 * DOWN)
+            return VGroup(body, arc, lab)
+
+        back = stance(-2.6, 0.15, 1, "Back: spins backward", C_INFO)
+        inward = stance(2.6, -0.15, -1, "Inward: spins forward", BLUE_B)
+        same = txt("same stance, facing the board", 22, C_DIM).move_to([0, 0.95, 0])
+        self.say("But the direction must be seen somewhere. Back and inward dives share a stance\n"
+                 "and spin opposite ways: the evidence is in the take-off.", wait=0)
+        self.play(FadeIn(same), FadeIn(back[0]), FadeIn(inward[0]), run_time=0.8)
+        self.play(Create(back[1]), Create(inward[1]), FadeIn(back[2]), FadeIn(inward[2]), run_time=1.2)
+        self.wait(3.0)
+        self.say("So priors don't remove the need for frames; they move it toward the take-off.\n"
+                 "One more reason to place frames where the evidence is.", wait=3.2)
+        self.play(FadeOut(back), FadeOut(inward), FadeOut(same), run_time=0.6)
 
 
 # --------------------------------------------------------------------------
