@@ -1,0 +1,14 @@
+S01_Hook
+S02_Budget
+S03_Aliasing
+S04_Uneven
+S05_Cost
+S06_Redundancy
+S07_Bottleneck
+S08_Fano
+S09_Dilution
+S10_Allocation
+S11_Adaptive
+S12_Guardrails
+S13_Evidence
+S14_Recap
