@@ -1,0 +1,10 @@
+V01_Hook
+V02_WhatToPredict
+V03_Recipe
+V04_Scale
+V05_Understand
+V06_PredictAnswer
+V07_WorldModel
+V08_Plan
+V09_Limits
+V10_Recap

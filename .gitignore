@@ -1,4 +1,7 @@
 explainer/media/
 explainer/*.mp4
 !explainer/fps_explainer.mp4
+vjepa2/media/
+vjepa2/*.mp4
+!vjepa2/vjepa2.mp4
 __pycache__/
