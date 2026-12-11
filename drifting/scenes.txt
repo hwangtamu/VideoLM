@@ -1,0 +1,11 @@
+D01_Hook
+D02_Pushforward
+D03_Field
+D04_Equilibrium
+D05_Training
+D06_Repulsion
+D07_Features
+D08_Guidance
+D09_Results
+D10_Context
+D11_Recap

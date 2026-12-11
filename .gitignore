@@ -4,4 +4,8 @@ explainer/*.mp4
 vjepa2/media/
 vjepa2/*.mp4
 !vjepa2/vjepa2.mp4
+drifting/media/
+drifting/*.mp4
+!drifting/drifting.mp4
+drifting/.cache/
 __pycache__/
