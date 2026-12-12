@@ -10,7 +10,7 @@ A 3Blue1Brown-style introduction to **Recursive Language Models (RLMs)**, from "
 - training a small native RLM;
 - the limitations the authors report.
 
-It runs about 11 minutes at 1920×1080, 30 fps.
+It runs about 11 minutes (11:06) at 1920×1080, 30 fps.
 
 The rendered video is committed here as [`rlm.mp4`](rlm.mp4). Re-running `./render.sh` overwrites it.
 
