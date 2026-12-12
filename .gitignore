@@ -8,4 +8,7 @@ drifting/media/
 drifting/*.mp4
 !drifting/drifting.mp4
 drifting/.cache/
+rlm/media/
+rlm/*.mp4
+!rlm/rlm.mp4
 __pycache__/

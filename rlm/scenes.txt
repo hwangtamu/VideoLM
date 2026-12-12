@@ -1,0 +1,14 @@
+R01_Hook
+R02_Complexity
+R03_Compaction
+R04_Idea
+R05_Loop
+R06_Design
+R07_Trajectory
+R08_Results
+R09_Depth
+R10_Scaling
+R11_Reasoning
+R12_Training
+R13_Limits
+R14_Recap
