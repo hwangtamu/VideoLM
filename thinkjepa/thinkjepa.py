@@ -962,7 +962,7 @@ class T07_FiLM(Explainer):
         base = Line([xs[0] - 0.4, y0, 0], [xs[-1] + 0.4, y0, 0], color=INK, stroke_width=2)
         b = bars(zs, C_JEPA)
         stage = MathTex("z", font_size=40, color=C_JEPA).move_to([cx, 2.4, 0])
-        zl = txt("one token's features: 8 of the predictor's 384 channels", 17, SOFT).move_to([cx, 1.98, 0])
+        zl = txt("one token, 8 of its 384 channels (illustrative values)", 17, SOFT).move_to([cx, 1.98, 0])
         gl = VGroup(*[txt(f"×{g:g}", 17, C_TJ).move_to([x, -1.1, 0]) for x, g in zip(xs, gs)])
         bl = VGroup(*[txt(f"{v:+g}".replace("-", "−"), 17, C_TJ).move_to([x, -1.55, 0]) for x, v in zip(xs, bs)])
         gsym = MathTex(r"\gamma_\ell", font_size=34, color=C_TJ).next_to(gl, LEFT, buff=0.3)
@@ -1092,11 +1092,10 @@ class T08_Results(Explainer):
                                       lambda t: f"{t * 100:.0f}%", acc_fmt)
         ds2 = txt("EgoExo4D (Table 1)", 30, INK, weight=BOLD).move_to(ds)
         resc = tag("axis rescaled ×5").next_to(t1, DOWN, buff=0.12)
-        self.say("EgoExo4D is much harder, with errors near 60 centimeters for every model, yet the share within 5 "
+        self.say("EgoExo4D is much harder, with errors above 60 centimeters for every model, yet the share within 5 "
                  "centimeters rises from 7 to 17 percent.", wait=0,
-                 anims=[Transform(ds, ds2), Transform(tk1, tk1n), FadeIn(resc)])
-        self.play(FadeOut(v1), FadeOut(v2), run_time=0.3)
-        self.play(Transform(b1, b1n), Transform(b2, b2n), run_time=1.3)
+                 anims=[FadeTransform(ds, ds2), FadeOut(v1), FadeOut(v2)])
+        self.play(FadeTransform(tk1, tk1n), FadeIn(resc), Transform(b1, b1n), Transform(b2, b2n), run_time=1.3)
         self.play(FadeIn(v1n), FadeIn(v2n), run_time=0.4)
         self.hold()
         self.play(*[FadeOut(m) for m in self.mobjects if m is not self.caption], run_time=0.6)
