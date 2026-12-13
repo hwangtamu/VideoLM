@@ -548,16 +548,17 @@ class P04_Policy(Explainer):
         self.play(FadeOut(pk), Flash(seg_map, color=C_MAP, flash_radius=0.45), run_time=0.6)
 
         # No ground truth; updates only for the first m queries.
-        gt = chip("ground truth", SOFT, size=17).move_to([3.15, 0.2, 0])
-        gt_x = cross(gt.get_center(), C_BAD, s=0.2, sw=5)
+        gt = chip("ground truth", SOFT, size=17).move_to([3.0, 0.2, 0])
+        gt_x = Line(gt.get_left() + RIGHT * 0.08, gt.get_right() + LEFT * 0.08, color=C_BAD, stroke_width=4)
+        gt_n = txt("not needed", 16, C_BAD).next_to(gt, LEFT, buff=0.15)
         frozen = VGroup(*[qs[i] for i in range(4, 7)])
         upd = VGroup(*[qs[i] for i in range(4)])
         fz = txt("first m queries: update; then frozen", 17, SOFT)
         fz.next_to(qs, RIGHT, buff=0.3)
         lock = lock_icon(0.8, C_MAP).next_to(seg_map, UP, buff=0.08)
         self.say("The Distiller needs no ground truth, only the trajectory. And updates can stop after a few queries; "
-                 "the main results update on four or fewer.", wait=0, anims=[FadeIn(gt), Create(gt_x)])
-        self.play(upd.animate.set_color(C_MAP), frozen.animate.set_opacity(0.45), FadeIn(fz), run_time=1.0)
+                 "the main results update on four or fewer.", wait=0, anims=[FadeIn(gt), FadeIn(gt_n), Create(gt_x)])
+        self.play(upd.animate.set_color(C_MAP), frozen.animate.fade(0.55), FadeIn(fz), run_time=1.0)
         self.play(FadeIn(lock, shift=0.1 * DOWN), run_time=0.6)
         self.clear_all()
 
@@ -789,7 +790,6 @@ class P07_Setup(Explainer):
         code = VGroup(*[mono(s, 15, c) for s, c in [
             ("context = <the long input>", SOFT),
             (">>> print(context[:2000])", INK),
-            (">>> re.findall(pattern, context)", INK),
             (">>> llm_query(chunk)", INK),
             (">>> FINAL(answer)", C_GOOD)]]).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
         cb = rbox(code.width + 0.4, code.height + 0.3, CODE_EDGE, fill=CODE_BG, fill_op=1.0, r=0.08, sw=1.5)
@@ -817,7 +817,7 @@ class P07_Setup(Explainer):
         sc = VGroup(txt("numeric answers score", 18, INK), tex(r"0.75^{\,|y-\hat{y}|}", 26)).arrange(RIGHT, buff=0.12)
         oo = bench("OOLONG", "reasoning and aggregation",
                    ["e.g. count or compare labels across many records",
-                    "3 hardest of 10 splits: TREC-coarse, AGNews, Yahoo"], 2.05, extra=sc)
+                    "3 hardest splits: TREC-coarse, AGNews, Yahoo"], 2.05, extra=sc)
         self.say("OOLONG asks questions that aggregate over long inputs, like counting labels across hundreds of "
                  "records. The paper uses its three hardest splits.", wait=0, anims=[FadeIn(oo, shift=0.1 * LEFT)])
         self.wait(0.5)
@@ -833,15 +833,18 @@ class P07_Setup(Explainer):
 
         bh = txt("baselines, all on the same RLM", 19, INK, weight=BOLD).move_to([-3.8, -0.25, 0])
         BL = [("shared chat", C_CHAT, "one continuing conversation"), ("RAG", C_RAG, "top-k retrieved chunks"),
-              ("compaction agent", C_COMP, "MemAgent's rolling summaries"), ("ACE", C_ACE, "an evolving strategy playbook")]
+              ("compaction agent", C_COMP, "MemAgent's rolling summaries"),
+              ("ACE", C_ACE, "an evolving strategy playbook\ncapped at 1,024 tokens too")]
         pos = [(-5.15, -0.75), (-2.3, -0.75), (-5.15, -1.65), (-2.3, -1.65)]
         bls = VGroup()
         for (name, col, sub), (x, y) in zip(BL, pos):
             c = chip(name, col, size=19, bold=True).move_to([x, y, 0])
-            s = txt(sub, 15, SOFT, slant=ITALIC).move_to([x, y - 0.42, 0])
+            s = VGroup(*[txt(t, 15, SOFT, slant=ITALIC) for t in sub.split("\n")]).arrange(DOWN, buff=0.06)
+            s.next_to(c, DOWN, buff=0.1)
             bls.add(VGroup(c, s))
         self.say("The baselines all run on the same RLM: a shared chat, RAG, a compaction agent, and ACE, the leading "
-                 "prompt-learning method.", wait=0, anims=[FadeIn(bh)])
+                 "prompt-learning method, whose prompt caps its playbook at the same 1,024 tokens.", wait=0,
+                 anims=[FadeIn(bh)])
         self.play(LaggedStart(*[FadeIn(b, shift=0.1 * UP) for b in bls], lag_ratio=0.35), run_time=1.8)
         self.clear_all()
 
@@ -941,7 +944,7 @@ class P08_Results(Explainer):
 
         # ACE on CL-bench.
         ace_l = VGroup(txt("+6.0", 16, C_ACE, weight=BOLD).next_to(dots[3][4], UP, buff=0.06),
-                       txt("−1.0", 16, C_BAD, weight=BOLD).next_to(dots[4][4], UP, buff=0.06))
+                       txt("−1.0", 16, C_BAD, weight=BOLD).next_to(dots[4][4], UP, buff=0.06).shift(LEFT * 0.28))
         self.say("ACE trades one metric for another on CL-bench: it solves more tasks, but its rubric accuracy falls a "
                  "point below the plain RLM.", wait=0,
                  anims=[FadeOut(chat_l), chat.animate.set_opacity(0.2), dots[3][4].animate.set_opacity(1),
@@ -955,7 +958,7 @@ class P08_Results(Explainer):
         a1 = arrow(dots[3][0].get_right(), dots[3][5].get_left(), C_MAP, sw=4, buff=0.08)
         a2 = arrow(dots[4][0].get_right(), dots[4][5].get_left(), C_MAP, sw=4, buff=0.08)
         p_l = VGroup(txt("14 → 26", 16, C_MAP, weight=BOLD).next_to(dots[3][5], RIGHT, buff=0.12),
-                     txt("54.5 → 63.4", 16, C_MAP, weight=BOLD).next_to(dots[4][5], RIGHT, buff=0.12))
+                     txt("54.5 → 63.4", 16, C_MAP, weight=BOLD).next_to(dots[4][5], DOWN, buff=0.08))
         self.say("PEEK lifts both CL-bench metrics: 26 percent of tasks solved, up from 14, and rubric accuracy from "
                  "54.5 to 63.4.", wait=0,
                  anims=[FadeOut(ace_l), dots[3][4].animate.set_opacity(0.2), dots[4][4].animate.set_opacity(0.2),
@@ -1357,7 +1360,7 @@ class P12_FinePrint(Explainer):
                                                                                               aligned_edge=LEFT)
             val = txt(f"{v:.1f}%", 17, c if c != C_BASE else SOFT, weight=BOLD).next_to(b, RIGHT, buff=0.12)
             lb.add(VGroup(lab, b, val))
-        diff = tag("different setups: here the plain RLM with GPT-5.5 already tops the leaderboard", 16)
+        diff = tag("different setups: the paper's plain RLM with GPT-5.5 already beats every leaderboard entry", 16)
         diff.move_to([0, -1.45, 0])
         self.say("The paper also compares PEEK's 26 percent with leaderboard models at 17 to 22. But in its own setup "
                  "the plain RLM with GPT-5.5 already scores 32.", wait=0, anims=[FadeIn(h1)])
