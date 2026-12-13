@@ -1,0 +1,11 @@
+T01_Hook
+T02_LatentWM
+T03_WhyNotVLM
+T04_TwoClocks
+T05_Architecture
+T06_Pyramid
+T07_FiLM
+T08_Results
+T09_Rollout
+T10_FinePrint
+T11_Recap
