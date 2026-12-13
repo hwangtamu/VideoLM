@@ -15,3 +15,6 @@ thinkjepa/media/
 thinkjepa/*.mp4
 !thinkjepa/thinkjepa.mp4
 __pycache__/
+peek/media/
+peek/*.mp4
+!peek/peek.mp4
